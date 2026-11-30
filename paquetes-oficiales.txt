@@ -122,6 +122,7 @@ pipewire
 pipewire-alsa
 pipewire-jack
 pipewire-pulse
+platformio-core
 pnpm
 pocl
 polkit-gnome
