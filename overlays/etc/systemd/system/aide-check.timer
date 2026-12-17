@@ -1,5 +1,5 @@
 [Unit]
-Description=rkhunter: chequeo diario
+Description=Chequeo diario de integridad con AIDE
 
 [Timer]
 OnCalendar=daily

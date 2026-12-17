@@ -164,6 +164,8 @@ alias view="gwenview"
 alias templeos="qemu-system-x86_64 -enable-kvm -m 2048 -smp 2 -cdrom ~/templeOS/templeOS.iso -hda ~/templeOS/templeOS.img"
 alias ctosdisk="qemu-img create -f qcow2 -o preallocation=full ~/templeOS/templeOS.img 2G"
 alias windows="qemu-system-x86_64 -enable-kvm -m 4096 -smp 4 -cdrom ~/windows/windows11.iso -hda ~/windows/windows11.img"
+alias pacin="pacman -Slq | fzf --multi --preview 'pacman -Si {1}' | xargs -ro sudo pacman -S"
+alias parin="paru -Slq | fzf --multi --preview 'paru -Si {1}' | xargs -ro paru -S"
 
 alias kirol="kiro-cli chat --list-sessions"
 alias kiro3="kiro-cli --v3"
@@ -173,6 +175,8 @@ alias kirod="kiro-cli chat --delete-session"
 
 alias stopwifi="sudo systemctl stop NetworkManager iwd"
 alias startwifi="sudo systemctl start iwd NetworkManager"
+
+eval "$(fzf --bash)"
 
 export EDITOR=nvim
 export VISUAL=nvim

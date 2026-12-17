@@ -34,6 +34,26 @@ El script detecta automaticamente el usuario que ejecuto sudo (`SUDO_USER`).
 10. Regenera `mkinitcpio` y `grub.cfg`.
 11. Habilita servicios base (sddm, docker, bluetooth, ufw) y despliega Portainer.
 
+## Seguridad
+
+El stack de seguridad lo arma `setup_security_baseline()` + `setup_apparmor()`:
+
+- **AIDE (integridad de archivos).** Baseline en `/var/lib/aide/aide.db.gz`.
+  - `aide-check.timer` corre a diario, solo **compara y notifica**; nunca toca
+    el baseline. Cualquier cambio que detecte es un cambio fuera de pacman.
+  - `aide.hook` (hook de pacman) regenera el baseline **tras cada transaccion**
+    de pacman o paru (paru usa pacman por debajo, asi que tambien dispara el
+    hook). Asi lo unico que "bendice" un cambio es que TU actualizaste el
+    sistema, no que un chequeo salio limpio.
+  - `aide-init` regenera el baseline a mano cuando quieras fijar el estado
+    actual como bueno conocido.
+- **ClamAV.** `clamav-scan.timer` diario sobre zonas de riesgo (sin daemon).
+  `clamav-freshclam` mantiene las firmas al dia.
+- **AppArmor.** Activo via LSM (linea de kernel en GRUB). `apparmor-notify`
+  avisa SOLO de denegaciones reales (DENIED en enforce), con throttle; no
+  spamea con el ruido de perfiles en complain.
+- **Lynis.** Auditoria de hardening semanal (`lynis-audit.timer`).
+
 ## Scripts auxiliares
 
 - `update-lists.sh` — regenera `paquetes-oficiales.txt` y `paquetes-aur.txt` desde

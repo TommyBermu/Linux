@@ -1,5 +1,6 @@
 7zip
 adw-gtk-theme
+aide
 aircrack-ng
 amd-ucode
 archiso
@@ -22,7 +23,7 @@ cachyos-mirrorlist
 cachyos-rate-mirrors
 cachyos-v3-mirrorlist
 cachyos-v4-mirrorlist
-chkrootkit
+chatgpt-bin
 clamav
 cliphist
 cmake
@@ -32,9 +33,6 @@ cups-pk-helper
 direnv
 dmidecode
 dnsmasq
-docker
-docker-buildx
-docker-compose
 dolphin
 dos2unix
 downgrade
@@ -78,7 +76,6 @@ kanshi
 kde-cli-tools
 kimageformats
 kitty
-lazydocker
 lazygit
 less
 libinput-tools
@@ -141,7 +138,6 @@ qt6-wayland
 ranger
 rebuild-detector
 reflector
-rkhunter
 rocm-opencl-runtime
 rocm-smi-lib
 rustup
@@ -177,7 +173,6 @@ uwsm
 v4l2loopback-dkms
 vim
 virt-manager
-virtualbox
 vkd3d
 vulkan-nouveau
 vulkan-radeon

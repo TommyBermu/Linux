@@ -1,0 +1,13 @@
+[Unit]
+Description=AppArmor: notifica al escritorio solo las denegaciones reales (enforce)
+After=apparmor.service systemd-journald.service
+Wants=apparmor.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/apparmor-notify-run
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

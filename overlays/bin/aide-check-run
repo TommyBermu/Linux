@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Chequeo diario de integridad con AIDE (lo dispara aide-check.timer).
+#
+# A diferencia del viejo rkhunter-check-run, este script NUNCA regenera el
+# baseline. La regeneracion solo ocurre cuando TU causaste el cambio, es decir
+# tras una transaccion de pacman (lo hace el hook /etc/pacman.d/hooks/aide.hook
+# llamando a aide-init). Asi el trigger del re-baseline es "yo actualice el
+# sistema", no "el chequeo salio limpio" (que era el agujero de rkhunter: si el
+# malware no disparaba warning, se bendecia igual).
+#
+# Por tanto, cualquier diferencia que detecte ESTE chequeo es un cambio que NO
+# vino de pacman: justo lo que queremos cazar (un binario tocado a mano, fuera
+# del gestor de paquetes). Cuando eso pasa, se notifica y se deja la DB intacta.
+set -uo pipefail
+
+LOG=/var/log/aide/aide-check.log
+NOTIFY=/usr/local/bin/security-notify
+DB=/var/lib/aide/aide.db.gz
+
+mkdir -p "$(dirname "$LOG")"
+
+# Sin baseline no hay nada contra que comparar: avisar y salir (no es un fallo
+# de integridad, es que falta inicializar con aide-init).
+if [[ ! -f "$DB" ]]; then
+	echo "$(date '+%Y-%m-%d %H:%M:%S') ERROR: no existe el baseline $DB. Corre aide-init." >"$LOG"
+	[[ -x "$NOTIFY" ]] && "$NOTIFY" normal "AIDE: sin baseline" \
+		"No hay base de datos de integridad. Ejecuta: sudo aide-init"
+	exit 0
+fi
+
+ts="$(date '+%Y-%m-%d %H:%M:%S')"
+{
+	echo "===== aide --check ${ts} ====="
+	aide --check
+} >"${LOG}.tmp" 2>&1
+rc=$?
+
+mv -f "${LOG}.tmp" "$LOG"
+
+# aide --check devuelve:
+#   0           = sin diferencias (integridad intacta)
+#   1,2,4...     = bitmask: 1=nuevos, 2=borrados, 4=cambiados (se combinan)
+#   >=14 aprox   = errores de ejecucion
+# Cualquier rc distinto de 0 que sea un cambio de integridad (<14) se notifica
+# como critico; un rc muy alto suele ser error de ejecucion.
+if [[ "$rc" -eq 0 ]]; then
+	exit 0
+elif [[ "$rc" -ge 1 && "$rc" -le 7 ]]; then
+	# Resumen de cuantas entradas cambiaron, si AIDE lo reporta.
+	changed="$(grep -iE 'entries|changed|added|removed' "$LOG" | head -4 | tr '\n' ' ')"
+	[[ -x "$NOTIFY" ]] && "$NOTIFY" critical "AIDE: integridad alterada" \
+		"Se detectaron cambios fuera de pacman. ${changed:-Revisa ${LOG}}"
+else
+	[[ -x "$NOTIFY" ]] && "$NOTIFY" normal "AIDE: error de chequeo" \
+		"El chequeo fallo (codigo ${rc}). Revisa ${LOG}"
+fi
+
+exit 0

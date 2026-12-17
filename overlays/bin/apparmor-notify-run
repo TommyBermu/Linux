@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Avisa SOLO cuando AppArmor bloquea algo de verdad (una denegacion en modo
+# enforce), para no perder tiempo adivinando por que una app no funciona.
+#
+# Por que no usamos "aa-notify -f /var/log/audit/audit.log": ese sigue TODO el
+# log y notifica cada evento, incluidos los de perfiles en modo complain (que
+# registran cada open/exec). git hace miles de operaciones -> lluvia de avisos
+# que no son bloqueos. Aqui filtramos unicamente apparmor="DENIED", que es lo
+# que realmente impide avanzar, e ignoramos ALLOWED/AUDIT (complain = ruido).
+#
+# Lo dispara apparmor-notify.service (journald -> este script). Lee las lineas
+# nuevas del journal del kernel desde el ultimo arranque y notifica, con un
+# limite de frecuencia para que un bucle de denegaciones no spamee.
+set -uo pipefail
+
+NOTIFY=/usr/local/bin/security-notify
+STATE_DIR=/run/apparmor-notify
+mkdir -p "$STATE_DIR"
+
+# Throttle: como maximo una notificacion por este intervalo (segundos) para un
+# mismo perfil+operacion. Evita avalanchas si algo reintenta en bucle.
+THROTTLE=60
+
+# Sigue el journal del kernel en vivo. --since boot para no arrastrar historico
+# viejo; -f para quedarse escuchando. Solo mensajes de AppArmor con DENIED.
+journalctl -k -f --since "$(date '+%Y-%m-%d %H:%M:%S')" -o cat 2>/dev/null | \
+while IFS= read -r line; do
+	# Solo denegaciones reales (enforce). Descarta todo lo demas.
+	case "$line" in
+		*apparmor=\"DENIED\"*) : ;;
+		*) continue ;;
+	esac
+
+	# Extrae perfil, operacion y objeto para un aviso util.
+	profile="$(sed -n 's/.*profile="\([^"]*\)".*/\1/p' <<<"$line")"
+	operation="$(sed -n 's/.*operation="\([^"]*\)".*/\1/p' <<<"$line")"
+	name="$(sed -n 's/.*name="\([^"]*\)".*/\1/p' <<<"$line")"
+	comm="$(sed -n 's/.*comm="\([^"]*\)".*/\1/p' <<<"$line")"
+
+	[[ -z "$profile" && -z "$operation" ]] && continue
+
+	# Throttle por perfil+operacion.
+	key="$(printf '%s_%s' "${profile:-x}" "${operation:-x}" | tr -c 'A-Za-z0-9_' '_')"
+	stamp="${STATE_DIR}/${key}"
+	now="$(date +%s)"
+	if [[ -f "$stamp" ]]; then
+		last="$(cat "$stamp" 2>/dev/null || echo 0)"
+		(( now - last < THROTTLE )) && continue
+	fi
+	echo "$now" >"$stamp"
+
+	body="AppArmor bloqueo ${operation:-una operacion} sobre ${name:-?}"
+	[[ -n "$comm" ]] && body="${body} (proceso: ${comm})"
+	body="${body}. Perfil: ${profile:-?}. Si es legitimo, ajusta el perfil o ponlo en complain: sudo aa-complain ${profile:-<perfil>}"
+
+	[[ -x "$NOTIFY" ]] && "$NOTIFY" critical "AppArmor bloqueo algo" "$body"
+done

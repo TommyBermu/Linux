@@ -576,87 +576,73 @@ enable_services() {
 }
 
 setup_security_baseline() {
-	log "Generando baselines de seguridad (rkhunter + chkrootkit + clamav + lynis)"
+	log "Generando baselines de seguridad (aide + clamav + lynis)"
 
 	# Las units y scripts de escaneo asumen /usr/local/bin/security-notify y los
 	# *-run ya desplegados; eso lo hace apply_overlays (corre antes que esta
 	# funcion en main). Aqui solo instalamos config, units y arrancamos timers.
 
-	# --- rkhunter ---
-	if command -v rkhunter >/dev/null 2>&1; then
-		# Config propia (sobreescribe la del paquete y sobrevive a sus updates).
-		local rk_conf="${OVERLAYS_DIR}/etc/rkhunter.conf.local"
-		if [[ -f "$rk_conf" ]]; then
-			cp -f --no-preserve=ownership "$rk_conf" /etc/rkhunter.conf.local
-			# Valida la sintaxis antes de seguir; si falla, no generamos baseline
-			# con una config rota.
-			if rkhunter -C >/dev/null 2>&1; then
-				log "rkhunter: rkhunter.conf.local instalado y validado (-C ok)"
-			else
-				warn "rkhunter -C reporto problemas con rkhunter.conf.local; revisar"
-			fi
+	# Limpieza de la generacion anterior (rkhunter + chkrootkit). Si se reaplica
+	# el bootstrap sobre un sistema que los tenia, retiramos sus restos para que
+	# no queden timers apuntando a binarios/scripts inexistentes.
+	local stale_unit
+	for stale_unit in rkhunter-check rkhunter-scan chkrootkit-scan; do
+		if [[ -f "/etc/systemd/system/${stale_unit}.timer" || -f "/etc/systemd/system/${stale_unit}.service" ]]; then
+			systemctl disable --now "${stale_unit}.timer" >/dev/null 2>&1 || true
+			rm -f "/etc/systemd/system/${stale_unit}.service" "/etc/systemd/system/${stale_unit}.timer"
+		fi
+	done
+	rm -f /usr/local/bin/rkhunter-check-run /usr/local/bin/rkhunter-scan-run /usr/local/bin/chkrootkit-scan-run
+	rm -f /etc/rkhunter.conf.local
+	rm -f /etc/pacman.d/hooks/rkhunter.hook
+	rm -rf /var/lib/rkhunter
+	systemctl daemon-reload
+
+	# --- aide (integridad de archivos / FIM) ---
+	# Reemplaza la funcion de integridad que hacia rkhunter, mejor hecha.
+	# Modelo de seguridad: el baseline SOLO se regenera tras una transaccion de
+	# pacman (hook aide.hook), nunca tras un chequeo "limpio". Asi un cambio en
+	# binarios fuera de pacman jamas se "bendice" y el chequeo diario lo detecta.
+	if command -v aide >/dev/null 2>&1; then
+		mkdir -p /var/log/aide
+
+		# Hook de pacman: re-baseline PostTransaction (cambios legitimos).
+		local aide_hook="${OVERLAYS_DIR}/etc/pacman.d/hooks/aide.hook"
+		if [[ -f "$aide_hook" ]]; then
+			mkdir -p /etc/pacman.d/hooks
+			cp -f --no-preserve=ownership "$aide_hook" /etc/pacman.d/hooks/aide.hook
+			log "aide: hook de pacman instalado (re-baseline PostTransaction)"
 		else
-			warn "No existe rkhunter.conf.local en overlays; se usa solo la config base"
+			warn "Falta aide.hook en overlays; el baseline no se regenerara tras pacman"
 		fi
 
-		log "rkhunter: actualizando definiciones"
-		# --update puede devolver codigos no-cero informativos; no abortar.
-		rkhunter --update --nocolors >/dev/null 2>&1 || warn "rkhunter --update devolvio avisos"
-
-		log "rkhunter: generando baseline inicial (--propupd)"
-		# Snapshot del estado bueno conocido de los binarios ya instalados.
-		rkhunter --propupd --nocolors >/dev/null 2>&1 || warn "rkhunter --propupd fallo"
-
-		# Instala el unit de chequeo diario: escanea y, solo si sale limpio,
-		# actualiza el baseline (--propupd). Esto reemplaza al viejo hook de
-		# pacman, que corria --propupd a ciegas sin escanear antes.
-		local rk_csvc="${OVERLAYS_DIR}/etc/systemd/system/rkhunter-check.service"
-		local rk_ctimer="${OVERLAYS_DIR}/etc/systemd/system/rkhunter-check.timer"
-		if [[ -f "$rk_csvc" && -f "$rk_ctimer" ]]; then
-			cp -f --no-preserve=ownership "$rk_csvc" /etc/systemd/system/rkhunter-check.service
-			cp -f --no-preserve=ownership "$rk_ctimer" /etc/systemd/system/rkhunter-check.timer
-			systemctl daemon-reload
-			systemctl enable --now rkhunter-check.timer >/dev/null 2>&1 || warn "No se pudo habilitar rkhunter-check.timer"
+		log "aide: generando baseline inicial (puede tardar unos minutos)"
+		# aide-init genera y promueve la DB. Si falla, avisar pero no abortar.
+		if [[ -x /usr/local/bin/aide-init ]]; then
+			/usr/local/bin/aide-init || warn "aide-init fallo generando el baseline inicial"
 		else
-			warn "Faltan units de rkhunter-check en overlays; se omite el timer"
+			warn "Falta /usr/local/bin/aide-init; se omite baseline inicial de AIDE"
 		fi
 
-		# Si quedaron units o hook de una instalacion previa, los retiramos.
-		# rkhunter-scan.* era un segundo escaneo redundante (misma profundidad
-		# que el check); se colapso todo en rkhunter-check.
-		if [[ -f /etc/systemd/system/rkhunter-scan.timer ]]; then
-			systemctl disable --now rkhunter-scan.timer >/dev/null 2>&1 || true
-			rm -f /etc/systemd/system/rkhunter-scan.service /etc/systemd/system/rkhunter-scan.timer
-			rm -f /usr/local/bin/rkhunter-scan-run
+		# Timer de chequeo diario (solo compara y notifica, no toca el baseline).
+		local ad_svc="${OVERLAYS_DIR}/etc/systemd/system/aide-check.service"
+		local ad_timer="${OVERLAYS_DIR}/etc/systemd/system/aide-check.timer"
+		if [[ -f "$ad_svc" && -f "$ad_timer" ]]; then
+			cp -f --no-preserve=ownership "$ad_svc" /etc/systemd/system/aide-check.service
+			cp -f --no-preserve=ownership "$ad_timer" /etc/systemd/system/aide-check.timer
 			systemctl daemon-reload
-			log "rkhunter-scan.* retirado (redundante; se usa solo rkhunter-check)"
+			systemctl enable --now aide-check.timer >/dev/null 2>&1 || warn "No se pudo habilitar aide-check.timer"
+		else
+			warn "Faltan units de aide-check en overlays; se omite el timer"
 		fi
-		# El viejo hook de pacman corria --propupd sin escanear, aceptando
-		# cualquier cambio como legitimo.
-		if [[ -f /etc/pacman.d/hooks/rkhunter.hook ]]; then
-			rm -f /etc/pacman.d/hooks/rkhunter.hook
-			log "Hook de pacman de rkhunter retirado (reemplazado por rkhunter-check.timer)"
+
+		# Si el paquete de Arch dejo su propio aidecheck.* habilitado, lo
+		# desactivamos: hace 'aide --check' crudo sin notificacion ni logica.
+		if systemctl list-unit-files aidecheck.timer >/dev/null 2>&1; then
+			systemctl disable --now aidecheck.timer aidecheck.service >/dev/null 2>&1 || true
 		fi
 	else
-		warn "rkhunter no instalado; se omite baseline"
-	fi
-
-	# --- chkrootkit ---
-	# No tiene baseline propio (compara contra firmas de rootkits), por eso solo
-	# escanea y reporta (cada 6h via timer), sin hook de pacman.
-	if command -v chkrootkit >/dev/null 2>&1; then
-		local ck_svc="${OVERLAYS_DIR}/etc/systemd/system/chkrootkit-scan.service"
-		local ck_timer="${OVERLAYS_DIR}/etc/systemd/system/chkrootkit-scan.timer"
-		if [[ -f "$ck_svc" && -f "$ck_timer" ]]; then
-			cp -f --no-preserve=ownership "$ck_svc" /etc/systemd/system/chkrootkit-scan.service
-			cp -f --no-preserve=ownership "$ck_timer" /etc/systemd/system/chkrootkit-scan.timer
-			systemctl daemon-reload
-			systemctl enable --now chkrootkit-scan.timer >/dev/null 2>&1 || warn "No se pudo habilitar chkrootkit-scan.timer"
-		else
-			warn "Faltan units de chkrootkit en overlays; se omite el timer"
-		fi
-	else
-		warn "chkrootkit no instalado; se omite"
+		warn "aide no instalado; se omite baseline de integridad"
 	fi
 
 	# --- clamav ---
@@ -794,6 +780,41 @@ setup_firejail() {
 	fi
 }
 
+setup_apparmor() {
+	log "Configurando AppArmor + notificador de denegaciones reales"
+
+	if ! command -v apparmor_parser >/dev/null 2>&1; then
+		warn "apparmor no instalado; se omite confinamiento"
+		return 0
+	fi
+
+	# AppArmor necesita estar en la linea de kernel como LSM. setup_grub arma
+	# GRUB_CMDLINE_LINUX_DEFAULT; aqui solo garantizamos que 'apparmor' este en
+	# la lista lsm= de /etc/default/grub. Si falta, lo agregamos y avisamos que
+	# toca regenerar grub (setup_grub corre despues en main y lo hara).
+	local grub_def=/etc/default/grub
+	if [[ -f "$grub_def" ]] && ! grep -q 'lsm=[^"]*apparmor' "$grub_def"; then
+		warn "AppArmor no esta en lsm= de GRUB; agregalo a GRUB_CMDLINE_LINUX_DEFAULT (lsm=...,apparmor,bpf) y regenera grub"
+	fi
+
+	# Habilita el servicio que carga los perfiles en cada arranque.
+	systemctl enable --now apparmor.service >/dev/null 2>&1 || warn "No se pudo habilitar apparmor.service"
+
+	# Notificador acotado: avisa SOLO de denegaciones reales (DENIED en enforce),
+	# no del ruido de perfiles en complain. Reemplaza al viejo
+	# 'aa-notify -f /var/log/audit/audit.log' que spameaba con cada operacion de
+	# git. El script vive en /usr/local/bin (desplegado por apply_overlays).
+	local aa_svc="${OVERLAYS_DIR}/etc/systemd/system/apparmor-notify.service"
+	if [[ -f "$aa_svc" && -x /usr/local/bin/apparmor-notify-run ]]; then
+		cp -f --no-preserve=ownership "$aa_svc" /etc/systemd/system/apparmor-notify.service
+		systemctl daemon-reload
+		systemctl enable --now apparmor-notify.service >/dev/null 2>&1 || warn "No se pudo habilitar apparmor-notify.service"
+		log "apparmor: notificador de denegaciones activo (solo DENIED, con throttle)"
+	else
+		warn "Falta apparmor-notify.service en overlays o el script en /usr/local/bin; se omite notificador"
+	fi
+}
+
 setup_portainer() {
 	log "Desplegando Portainer como servicio systemd (HTTP 9000, solo loopback)"
 	command -v docker >/dev/null 2>&1 || die "Falta docker; agrega docker a paquetes oficiales"
@@ -841,6 +862,7 @@ main() {
 	enable_services
 	setup_sysctl_hardening
 	setup_firejail
+	setup_apparmor
 	setup_portainer
 
 	setup_ssh_key
