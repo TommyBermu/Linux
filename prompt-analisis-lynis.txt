@@ -24,7 +24,7 @@ analizalo para este equipo:
   - NO expone servidor SSH (sshd deshabilitado); ssh se usa solo como cliente.
   - Tiene docker instalado.
   - Ya tiene configurados y con timers: aide (chequeo de integridad diario,
-    con re-baseline via hook de pacman), clamav (escaneo diario de
+    con renovacion manual de la baseline), clamav (escaneo diario de
     descargas/OneDrive/temporales), apparmor (con notificador de denegaciones)
     y el propio lynis (semanal).
 

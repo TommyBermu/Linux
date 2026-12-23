@@ -1,17 +1,9 @@
 #!/usr/bin/env bash
 # (Re)genera el baseline de integridad de AIDE.
-#
-# Se llama en dos momentos:
-#   1. Al final del bootstrap, para crear el baseline inicial.
-#   2. Desde el hook de pacman (/etc/pacman.d/hooks/aide.hook) tras cada
-#      transaccion, porque pacman acaba de cambiar binarios de forma legitima y
-#      el baseline debe reflejar el nuevo estado bueno conocido.
-#
-# IMPORTANTE: regenerar el baseline "bendice" el estado actual del disco. Solo
-# es seguro hacerlo cuando el cambio lo causaste tu (una actualizacion que
-# iniciaste). Nunca lo corras a ciegas despues de un aide --check sucio sin
-# haber entendido antes por que cambio algo.
-set -uo pipefail
+# La primera base se crea antes del AUR. Despues solo se renueva
+# manualmente tras revisar los cambios, incluidos los de pacman.
+set -euo pipefail
+umask 077
 
 DB=/var/lib/aide/aide.db.gz
 NEW=/var/lib/aide/aide.db.new.gz
@@ -28,7 +20,7 @@ if ! aide --init >>"$LOG" 2>&1; then
 	exit 1
 fi
 
-if [[ ! -f "$NEW" ]]; then
+if [[ ! -s "$NEW" ]]; then
 	echo "aide-init: AIDE no genero $NEW (ver $LOG)" >&2
 	exit 1
 fi

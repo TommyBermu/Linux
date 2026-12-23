@@ -1,16 +1,7 @@
 #!/usr/bin/env bash
 # Chequeo diario de integridad con AIDE (lo dispara aide-check.timer).
-#
-# A diferencia del viejo rkhunter-check-run, este script NUNCA regenera el
-# baseline. La regeneracion solo ocurre cuando TU causaste el cambio, es decir
-# tras una transaccion de pacman (lo hace el hook /etc/pacman.d/hooks/aide.hook
-# llamando a aide-init). Asi el trigger del re-baseline es "yo actualice el
-# sistema", no "el chequeo salio limpio" (que era el agujero de rkhunter: si el
-# malware no disparaba warning, se bendecia igual).
-#
-# Por tanto, cualquier diferencia que detecte ESTE chequeo es un cambio que NO
-# vino de pacman: justo lo que queremos cazar (un binario tocado a mano, fuera
-# del gestor de paquetes). Cuando eso pasa, se notifica y se deja la DB intacta.
+# La primera base se crea antes del AUR. Despues solo se renueva
+# manualmente tras revisar los cambios, incluidos los de pacman.
 set -uo pipefail
 
 LOG=/var/log/aide/aide-check.log
@@ -49,7 +40,7 @@ elif [[ "$rc" -ge 1 && "$rc" -le 7 ]]; then
 	# Resumen de cuantas entradas cambiaron, si AIDE lo reporta.
 	changed="$(grep -iE 'entries|changed|added|removed' "$LOG" | head -4 | tr '\n' ' ')"
 	[[ -x "$NOTIFY" ]] && "$NOTIFY" critical "AIDE: integridad alterada" \
-		"Se detectaron cambios fuera de pacman. ${changed:-Revisa ${LOG}}"
+		"Hay diferencias respecto a la base. ${changed:-Revisa ${LOG}}"
 else
 	[[ -x "$NOTIFY" ]] && "$NOTIFY" normal "AIDE: error de chequeo" \
 		"El chequeo fallo (codigo ${rc}). Revisa ${LOG}"

@@ -6,9 +6,6 @@ Type=oneshot
 Nice=19
 IOSchedulingClass=best-effort
 IOSchedulingPriority=7
-# El baseline NO se regenera aqui. Solo se compara el disco contra la DB y, si
-# hay diferencias (cambios que no vinieron de pacman), se notifica. El baseline
-# se regenera unicamente tras cada transaccion de pacman (ver aide.hook).
 ExecStart=/usr/local/bin/aide-check-run
 
 [Install]

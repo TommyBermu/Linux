@@ -39,14 +39,19 @@ El script detecta automaticamente el usuario que ejecuto sudo (`SUDO_USER`).
 El stack de seguridad lo arma `setup_security_baseline()` + `setup_apparmor()`:
 
 - **AIDE (integridad de archivos).** Baseline en `/var/lib/aide/aide.db.gz`.
-  - `aide-check.timer` corre a diario, solo **compara y notifica**; nunca toca
-    el baseline. Cualquier cambio que detecte es un cambio fuera de pacman.
-  - `aide.hook` (hook de pacman) regenera el baseline **tras cada transaccion**
-    de pacman o paru (paru usa pacman por debajo, asi que tambien dispara el
-    hook). Asi lo unico que "bendice" un cambio es que TU actualizaste el
-    sistema, no que un chequeo salio limpio.
-  - `aide-init` regenera el baseline a mano cuando quieras fijar el estado
-    actual como bueno conocido.
+  - En una instalacion limpia se crea tras los paquetes de repositorios
+    configurados (incluidos CachyOS y BlackArch), antes de instalar paru y
+    los paquetes del AUR. Si ya existe, se conserva. Si falla la creacion,
+    el bootstrap se detiene antes del AUR.
+  - Pacman y paru ya no regeneran la base. El bootstrap desactiva el hook
+    antiguo de este repo antes de instalar paquetes.
+  - Al terminar el bootstrap ejecuta `sudo aide --check`. Revisa tambien
+    los cambios de configuracion y los paquetes instalados desde la primera
+    referencia. Investiga cualquier diferencia inesperada antes de seguir.
+  - Solo cuando confies en el estado completo ejecuta `sudo aide-init`.
+    Repite la revision tras futuras actualizaciones antes de renovar la base.
+  - `aide-check.timer` compara a diario y notifica diferencias, incluidas
+    actualizaciones legitimas. Informe en `/var/log/aide/aide-check.log`.
 - **ClamAV.** `clamav-scan.timer` diario sobre zonas de riesgo (sin daemon).
   `clamav-freshclam` mantiene las firmas al dia.
 - **AppArmor.** Activo via LSM (linea de kernel en GRUB). `apparmor-notify`

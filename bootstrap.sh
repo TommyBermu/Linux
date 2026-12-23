@@ -599,30 +599,8 @@ setup_security_baseline() {
 	systemctl daemon-reload
 
 	# --- aide (integridad de archivos / FIM) ---
-	# Reemplaza la funcion de integridad que hacia rkhunter, mejor hecha.
-	# Modelo de seguridad: el baseline SOLO se regenera tras una transaccion de
-	# pacman (hook aide.hook), nunca tras un chequeo "limpio". Asi un cambio en
-	# binarios fuera de pacman jamas se "bendice" y el chequeo diario lo detecta.
 	if command -v aide >/dev/null 2>&1; then
 		mkdir -p /var/log/aide
-
-		# Hook de pacman: re-baseline PostTransaction (cambios legitimos).
-		local aide_hook="${OVERLAYS_DIR}/etc/pacman.d/hooks/aide.hook"
-		if [[ -f "$aide_hook" ]]; then
-			mkdir -p /etc/pacman.d/hooks
-			cp -f --no-preserve=ownership "$aide_hook" /etc/pacman.d/hooks/aide.hook
-			log "aide: hook de pacman instalado (re-baseline PostTransaction)"
-		else
-			warn "Falta aide.hook en overlays; el baseline no se regenerara tras pacman"
-		fi
-
-		log "aide: generando baseline inicial (puede tardar unos minutos)"
-		# aide-init genera y promueve la DB. Si falla, avisar pero no abortar.
-		if [[ -x /usr/local/bin/aide-init ]]; then
-			/usr/local/bin/aide-init || warn "aide-init fallo generando el baseline inicial"
-		else
-			warn "Falta /usr/local/bin/aide-init; se omite baseline inicial de AIDE"
-		fi
 
 		# Timer de chequeo diario (solo compara y notifica, no toca el baseline).
 		local ad_svc="${OVERLAYS_DIR}/etc/systemd/system/aide-check.service"
@@ -839,10 +817,34 @@ setup_portainer() {
 	fi
 }
 
+disable_old_aide_hook() {
+	local hook=/etc/pacman.d/hooks/aide.hook
+	[[ -f "$hook" ]] || return 0
+	# Solo migrar la version anterior de este repo.
+	if [[ "$(sha256sum < "$hook")" == "671eeced671f07833e88a986905bbb0fbcfe23a9add6cac9f881b21eccf9a860  -" ]]; then
+		mv --backup=numbered "$hook" "$hook.disabled"
+	else
+		warn "Hook de AIDE personalizado en $hook. Revisa si regenera la base."
+	fi
+}
+
+init_aide_before_aur() {
+	local db=/var/lib/aide/aide.db.gz
+	if [[ -e "$db" ]]; then
+		[[ -s "$db" ]] || die "Base de AIDE vacia. Revisala antes de continuar."
+		log "AIDE: conservando la base existente"
+		return
+	fi
+	command -v aide >/dev/null || die "Falta AIDE antes de instalar el AUR"
+	log "AIDE: creando la primera referencia antes del AUR"
+	bash "$OVERLAYS_DIR/bin/aide-init"
+}
+
 main() {
 	require_root
 	require_files
 	require_target_user
+	disable_old_aide_hook
 	setup_git_global
     setup_oh_my_bash
 	setup_cachyos_repo
@@ -850,6 +852,7 @@ main() {
 	setup_blackarch_repo
 	setup_nipe
 	install_official_packages
+	init_aide_before_aur
 	install_aur_packages
 	apply_overlays
 	setup_quickshell
