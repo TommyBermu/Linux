@@ -30,9 +30,13 @@ cmake
 cpu-x
 cups
 cups-pk-helper
+curl
 direnv
 dmidecode
 dnsmasq
+docker
+docker-buildx
+docker-compose
 dolphin
 dos2unix
 downgrade
@@ -76,10 +80,13 @@ kanshi
 kde-cli-tools
 kimageformats
 kitty
+lazydocker
 lazygit
 less
 libinput-tools
+libisoburn
 libpulse
+libslirp
 libva-intel-driver
 libvirt
 linux
@@ -110,6 +117,7 @@ nvm
 nwg-displays
 nwg-look
 obs-studio
+openssh
 openvpn
 os-prober
 papirus-icon-theme
@@ -127,10 +135,12 @@ polkit-kde-agent
 power-profiles-daemon
 proton-vpn-gtk-app
 pybind11
+python
 python-notify2
 python-pip
 python-pyqt5
 qemu-desktop
+qemu-img
 qt5-tools
 qt5-wayland
 qt6ct
@@ -145,6 +155,7 @@ sane
 sddm
 seahorse
 seclists
+shadow
 sherlock
 simple-scan
 skipfish
@@ -173,6 +184,7 @@ uwsm
 v4l2loopback-dkms
 vim
 virt-manager
+virtiofsd
 vkd3d
 vulkan-nouveau
 vulkan-radeon

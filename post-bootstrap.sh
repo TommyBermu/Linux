@@ -43,11 +43,12 @@ set_ssh_remote "${HOME}/.config/tmux" "git@github.com:TommyBermu/tmux.git"
 set_ssh_remote "$REPO_DIR"            "git@github.com:TommyBermu/linux.git"
 
 # --- 2. Carpetas bloat de XDG y user-dirs ----------------------------------
-# xdg-user-dirs crea carpetas que no uso (Music, Templates, Public, Desktop,
-# Projects). Se eliminan SOLO si estan vacias, para no borrar datos por error,
+# xdg-user-dirs crea carpetas que no uso (Music, Templates, Public, Desktop).
+# Se eliminan SOLO si estan vacias, para no borrar datos por error,
 # y se apunta su entrada XDG a $HOME para que no se regeneren.
 log "Limpiando carpetas bloat de XDG"
-BLOAT=(Music Templates Public Desktop Projects Proyects)
+mkdir -p -- "$HOME/Projects"
+BLOAT=(Music Templates Public Desktop Proyects)
 for d in "${BLOAT[@]}"; do
 	target="${HOME}/${d}"
 	if [[ -d "$target" ]]; then

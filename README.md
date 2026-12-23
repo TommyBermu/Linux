@@ -32,7 +32,7 @@ El script detecta automaticamente el usuario que ejecuto sudo (`SUDO_USER`).
 8. Clona nvim/tmux e instala TPM + plugins.
 9. Crea/configura `/swapfile` (16GB) y ajusta resume para hibernacion.
 10. Regenera `mkinitcpio` y `grub.cfg`.
-11. Habilita servicios base (sddm, docker, bluetooth, ufw) y despliega Portainer.
+11. Habilita SDDM, Bluetooth y UFW. Prepara Docker y Portainer en una VM bajo demanda.
 
 ## Seguridad
 
@@ -100,3 +100,56 @@ Los cambios omitidos vuelven a ofrecerse mientras exista la diferencia.
   pacman. Un paquete foráneo puede ser local, comprueba que exista en el AUR.
   Se ofrecen altas y cambios de lista. Con `--bajas` también puedes quitar
   entradas que ya no figuran como explícitas. Esto solo edita el repo.
+
+## Docker bajo demanda
+
+Inicia una sesión gráfica nueva tras el bootstrap. Usa estos comandos sin sudo:
+
+```bash
+docker-vm start
+docker ps
+docker compose version
+docker-vm status
+docker-vm portainer   # abre http://localhost:9000
+docker-vm ssh         # consola de Debian, salir con exit
+docker-vm restart
+docker-vm stop
+```
+
+La primera vez se descarga Debian 13 generic amd64, se contrasta la imagen
+con SHA512SUMS publicado por Debian sobre HTTPS y se crea una VM KVM en
+`qemu:///session`. Necesita red, acceso a /dev/kvm, rangos de usuario en
+/etc/subuid y /etc/subgid y los puertos locales 22222 y 9000 libres.
+Docker Engine se instala desde Debian y Portainer CE LTS usa el volumen
+`portainer_data`. Crea el administrador de Portainer en el primer acceso.
+
+- Arch instala el paquete docker para obtener el cliente. El bootstrap no
+  activa su motor ni añade al usuario al grupo docker. No migra contenedores
+  anteriores ni desactiva servicios ya configurados.
+- `start` selecciona el contexto docker-vm, que apunta a un socket local
+  conectado por SSH al motor de Debian. `stop` conserva el contexto y el
+  disco. Para volver a otro contexto usa `docker context use NOMBRE`.
+  Para clientes que ignoren contextos, por ejemplo algunas versiones de
+  lazydocker, usa `DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker-vm/docker.sock lazydocker`.
+- Guarda el código y los archivos Compose en `~/Projects`. VirtioFS comparte
+  solo esa carpeta con la misma ruta absoluta. La VM puede modificar su
+  contenido. Los bind mounts fuera de esa ruta apuntan al disco de Debian.
+  Usa volúmenes de Docker para bases de datos. El root de la VM se mapea al
+  usuario de Arch y otros UID pueden requerir ajustes de permisos.
+- El disco QCOW2 crece hasta 80 GiB. Las imágenes, volúmenes y claves están
+  en `~/.local/share/docker-vm/`. No copies esa carpeta al repo. Haz respaldo
+  de tus datos antes de formatear. Apaga la VM antes de cerrar sesión.
+- Al crear la VM se asigna la mitad de las CPU disponibles y como máximo
+  la mitad de la RAM. El monitor pide al balloon reducir memoria en pasos
+  de 256 MiB hasta 1 GiB cuando sobra memoria y devolverla bajo presión.
+  Es un ajuste periódico y puede haber picos antes de que se adapte.
+- La red de usuario SLIRP de QEMU redirige únicamente SSH desde Arch a la VM mediante
+  127.0.0.1:22222. Libvirt marca el dominio con argumentos personalizados
+  porque el reenvío se configura en la línea de comandos de QEMU. El monitor reenvía por SSH Portainer en HTTP 9000 y
+  puertos TCP publicados en 0.0.0.0 o 127.0.0.1 desde 1024, salvo 22222.
+  Pueden tardar unos segundos en aparecer. No reenvía UDP ni expone
+  servicios a la LAN. UFW conserva sus reglas y debe permitir loopback.
+- Para diagnosticar usa `journalctl --user -u docker-vm-monitor` y
+  `virsh -c qemu:///session list --all`. Si se interrumpe la preparación
+  vuelve a ejecutar `docker-vm start`. Para actualizar Debian usa
+  `docker-vm ssh` y dentro `sudo apt update && sudo apt upgrade`.

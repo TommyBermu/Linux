@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+"""Docker en una VM KVM de usuario. Solo comparte ~/Projects."""
+import argparse
+import fcntl
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import subprocess as sp
+import sys
+import tempfile
+import time
+import urllib.request
+from xml.sax.saxutils import quoteattr
+
+NAME = "docker-vm"
+BASE = Path.home() / ".local/share/docker-vm"
+PROJECTS = Path.home() / "Projects"
+RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / NAME
+SOCKET = RUNTIME / "docker.sock"
+CONTROL = RUNTIME / "ssh"
+ENDPOINT = f"unix://{SOCKET}"
+VIRSH = ["virsh", "-c", "qemu:///session"]
+SSH = ["ssh", "-F", "/dev/null", "-p", "22222", "-i", str(BASE / "key"),
+       "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=4",
+       "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={BASE}/known_hosts",
+       "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3"]
+GUEST = "vm@127.0.0.1"
+URL = "https://cloud.debian.org/images/cloud/trixie/latest/"
+IMAGE = "debian-13-generic-amd64.qcow2"
+UNIT = "docker-vm-monitor.service"
+
+
+def output(*args):
+    return sp.check_output(args, text=True).strip()
+
+
+def run(*args, **kwargs):
+    return sp.run(args, check=True, **kwargs)
+
+
+def resources():
+    kib = int(Path("/proc/meminfo").read_text().split()[1])
+    return max(1, len(os.sched_getaffinity(0)) // 2), kib // 2048
+
+
+def domain():
+    cpu, ram = resources()
+    if ram < 1024:
+        sys.exit("Se requiere al menos 1 GiB para la VM.")
+    return f"""<domain type='kvm' xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'>
+ <name>{NAME}</name>
+ <memory unit='MiB'>{ram}</memory>
+ <memoryBacking><source type='memfd'/><access mode='shared'/></memoryBacking>
+ <vcpu>{cpu}</vcpu>
+ <cpu mode='host-model'/>
+ <os><type arch='x86_64' machine='q35'>hvm</type><boot dev='hd'/></os>
+ <features><acpi/><apic/></features>
+ <devices>
+  <video><model type='vga'/></video>
+  <disk type='file' device='disk'>
+   <driver name='qemu' type='qcow2'/>
+   <source file={quoteattr(str(BASE / 'disk.qcow2'))}/><target dev='vda' bus='virtio'/>
+  </disk>
+  <disk type='file' device='cdrom'>
+   <driver name='qemu' type='raw'/>
+   <source file={quoteattr(str(BASE / 'seed.iso'))}/><target dev='sda' bus='sata'/><readonly/>
+  </disk>
+  <filesystem type='mount' accessmode='passthrough'>
+   <driver type='virtiofs'/><source dir={quoteattr(str(PROJECTS))}/><target dir='projects'/>
+  </filesystem>
+  <console type='pty'><target type='serial' port='0'/></console>
+  <memballoon model='virtio' freePageReporting='on'><stats period='5'/></memballoon>
+ </devices>
+ <qemu:commandline>
+  <qemu:arg value='-netdev'/>
+  <qemu:arg value='user,id=vmnet,hostfwd=tcp:127.0.0.1:22222-:22'/>
+  <qemu:arg value='-device'/>
+  <qemu:arg value='virtio-net-pci,netdev=vmnet,bus=pcie.0,addr=0x1b'/>
+ </qemu:commandline>
+</domain>"""
+
+
+def seed(tmp):
+    for key in ("key", "host"):
+        run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", tmp / key)
+    pub = (tmp / "host.pub").read_text()
+    (tmp / "known_hosts").write_text("[127.0.0.1]:22222 " + pub)
+    config = {
+        "users": [{"name": "vm", "shell": "/bin/bash", "lock_passwd": True,
+                   "sudo": "ALL=(ALL) NOPASSWD:ALL",
+                   "ssh_authorized_keys": [(tmp / "key.pub").read_text().strip()]}],
+        "ssh_pwauth": False, "disable_root": True,
+        "ssh_keys": {"ed25519_private": (tmp / "host").read_text(),
+                     "ed25519_public": pub.strip()},
+        "growpart": {"mode": "auto", "devices": ["/"]}, "resize_rootfs": True,
+    }
+    (tmp / "user-data").write_text("#cloud-config\n" + json.dumps(config) + "\n")
+    (tmp / "meta-data").write_text("instance-id: docker-vm-01\nlocal-hostname: docker-vm\n")
+    run("xorriso", "-as", "mkisofs", "-quiet", "-V", "cidata", "-J", "-r",
+        "-o", "seed.iso", "user-data", "meta-data", cwd=tmp)
+
+
+def download(tmp):
+    print("Descargando Debian 13 y comprobando SHA-512…", flush=True)
+    curl = ["curl", "--proto", "=https", "--proto-redir", "=https", "-fsSL", "--retry", "3"]
+    sums = output(*curl, URL + "SHA512SUMS")
+    expected = next((s.split()[0] for s in sums.splitlines()
+                     if s.split() and s.split()[-1].lstrip("*./") == IMAGE), None)
+    if not expected:
+        sys.exit(f"No se encontró la suma de {IMAGE}.")
+    disk = tmp / "disk.qcow2"
+    run(*curl, "-o", disk, URL + IMAGE)
+    with disk.open("rb") as f:
+        if hashlib.file_digest(f, "sha512").hexdigest() != expected:
+            sys.exit("SHA-512 incorrecto. Se descarta la descarga.")
+    run("qemu-img", "resize", "-f", "qcow2", disk, "80G")
+
+
+def provision():
+    if not os.access("/dev/kvm", os.R_OK | os.W_OK):
+        sys.exit("Falta acceso a /dev/kvm. Revisa KVM y los permisos de tu sesión.")
+    if PROJECTS.is_symlink():
+        sys.exit("~/Projects debe ser un directorio real para no compartir otra ruta.")
+    PROJECTS.mkdir(exist_ok=True)
+    known = NAME in output(*VIRSH, "list", "--all", "--name").splitlines()
+    if known and (not (BASE / "domain.xml").exists() or
+                  str(BASE / "disk.qcow2") not in output(*VIRSH, "domblklist", NAME)):
+        sys.exit("Ya existe otra VM llamada docker-vm. No se modifica.")
+    if not (BASE / "domain.xml").exists():
+        BASE.parent.mkdir(parents=True, exist_ok=True)
+        if BASE.exists():
+            sys.exit(f"Revisa la instalación incompleta en {BASE}.")
+        with tempfile.TemporaryDirectory(dir=BASE.parent) as temp:
+            tmp = Path(temp)
+            seed(tmp)
+            download(tmp)
+            for name in ("user-data", "meta-data", "host", "host.pub"):
+                (tmp / name).unlink()
+            (tmp / "domain.xml").write_text(domain())
+            tmp.rename(BASE)
+    if not known:
+        run(*VIRSH, "define", "--validate", BASE / "domain.xml")
+
+
+# El montaje debe estar disponible antes de que Docker restaure los contenedores.
+GUEST_SETUP = r"""
+set -eu
+export DEBIAN_FRONTEND=noninteractive
+dir=$1
+mkdir -p "$dir" /etc/systemd/system/docker.service.d
+line="projects $dir virtiofs defaults,nosuid,nodev 0 0"
+grep -Fxq "$line" /etc/fstab || echo "$line" >> /etc/fstab
+printf '[Unit]\nRequiresMountsFor=%s\n' "$dir" > /etc/systemd/system/docker.service.d/projects.conf
+systemctl daemon-reload
+mountpoint -q "$dir" || mount "$dir"
+if ! command -v dockerd >/dev/null || ! command -v docker >/dev/null; then
+    apt-get -o Acquire::Retries=3 update
+    apt-get install -y --no-install-recommends docker.io docker-cli ca-certificates
+fi
+systemctl enable --now docker
+usermod -aG docker vm
+if ! docker container inspect portainer >/dev/null 2>&1; then
+    docker volume create portainer_data
+    docker run -d --name portainer --restart=always -p 127.0.0.1:9000:9000 \
+        -v /var/run/docker.sock:/var/run/docker.sock -v portainer_data:/data \
+        portainer/portainer-ce:lts --http-enabled
+else
+    docker start portainer
+fi
+"""
+
+
+def ssh(*args, **kw):
+    return run(*SSH, GUEST, *args, **kw)
+
+
+def running():
+    return NAME in output(*VIRSH, "list", "--name").splitlines()
+
+
+def context():
+    if os.getenv("DOCKER_HOST") or os.getenv("DOCKER_CONTEXT"):
+        sys.exit("Quita DOCKER_HOST y DOCKER_CONTEXT antes de iniciar la VM.")
+    if NAME not in output("docker", "context", "ls", "--format", "{{.Name}}").splitlines():
+        run("docker", "context", "create", NAME, "--docker", f"host={ENDPOINT}")
+    if output("docker", "context", "inspect", NAME, "--format",
+              "{{.Endpoints.docker.Host}}") != ENDPOINT:
+        sys.exit("Existe otro contexto docker-vm. Se conserva sin cambios.")
+    if output("docker", "context", "show") != NAME:
+        run("docker", "context", "use", NAME)
+
+
+def start():
+    provision()
+    context()
+    if not re.fullmatch(r"/[\w./-]+", str(PROJECTS)):
+        sys.exit("Ruta de Projects incompatible con el montaje en la VM.")
+    if not running():
+        run(*VIRSH, "start", NAME)
+    print("Esperando a Debian…", flush=True)
+    for _ in range(90):
+        if sp.run([*SSH, GUEST, "true"], stderr=sp.DEVNULL).returncode == 0:
+            break
+        time.sleep(2)
+    else:
+        sys.exit("SSH sin respuesta. Revisa docker-vm status y el puerto 22222.")
+    if not (BASE / "ready").exists():
+        ssh("sudo cloud-init status --wait")
+        ssh("sudo sh -s --", str(PROJECTS), input=GUEST_SETUP, text=True)
+        (BASE / "ready").touch()
+    ssh("sudo mountpoint -q", str(PROJECTS), "&& sudo systemctl start docker")
+    run("systemctl", "--user", "start", UNIT)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    for _ in range(60):
+        try:
+            with opener.open("http://127.0.0.1:9000/api/status", timeout=2) as response:
+                if (SOCKET.is_socket() and response.status == 200 and
+                        sp.run(["docker", "--context", NAME, "info"], stdout=sp.DEVNULL,
+                               stderr=sp.DEVNULL).returncode == 0):
+                    print("Docker listo. Portainer en http://localhost:9000")
+                    return
+        except (OSError, http.client.HTTPException):
+            pass
+        time.sleep(1)
+    sys.exit("Comprueba docker-vm status y journalctl --user -u docker-vm-monitor.")
+
+
+def stop():
+    if running() and (not (BASE / "domain.xml").exists() or
+                      str(BASE / "disk.qcow2") not in output(*VIRSH, "domblklist", NAME)):
+        sys.exit("Esta VM no pertenece al bootstrap. No se apaga.")
+    run("systemctl", "--user", "stop", UNIT)
+    if running():
+        run(*VIRSH, "shutdown", NAME, "--mode", "acpi")
+        for _ in range(60):
+            if not running():
+                return
+            time.sleep(1)
+        sys.exit("Debian sigue apagándose. No se fuerza el cierre.")
+
+
+def balloon():
+    stats = {k: int(v) // 1024 for k, v in
+             (line.split() for line in output(*VIRSH, "dommemstat", NAME).splitlines())}
+    if "usable" not in stats or "actual" not in stats:
+        return
+    maximum = int(output(*VIRSH, "dominfo", NAME).split("Max memory:")[1].split()[0]) // 1024
+    actual, free = stats["actual"], stats["usable"]
+    target = actual
+    if free < max(512, actual // 4):
+        target = maximum
+    elif free > 1280:
+        target = max(1024, actual - 256)
+    if target != actual:
+        run(*VIRSH, "setmem", NAME, str(target * 1024), "--live")
+
+
+def ports():
+    table = output("docker", "--context", NAME, "ps", "--format", "{{.Ports}}")
+    result = set()
+    for first, last in re.findall(r"(?:0\.0\.0\.0|127\.0\.0\.1|\[::\]):(\d+)(?:-(\d+))?->\d+(?:-\d+)?/tcp", table):
+        result.update(range(int(first), int(last or first) + 1))
+    return {p for p in result if 1024 <= p <= 65535 and p not in (9000, 22222)}
+
+
+def monitor():
+    if not running():
+        return
+    for path in (CONTROL, SOCKET):
+        path.unlink(missing_ok=True)
+    master = sp.Popen([*SSH, "-M", "-S", str(CONTROL), "-N", "-o", "ExitOnForwardFailure=yes",
+                       "-L", f"{SOCKET}:/var/run/docker.sock",
+                       "-L", "127.0.0.1:9000:127.0.0.1:9000", GUEST])
+    active = set()
+    try:
+        ticks = 0
+        while master.poll() is None:
+            time.sleep(3)
+            if not SOCKET.is_socket():
+                continue
+            if ticks % 5 == 0:
+                balloon()
+            ticks += 1
+            wanted = ports()
+            for port in sorted(active ^ wanted):
+                action = "cancel" if port in active else "forward"
+                change = sp.run([*SSH, "-S", str(CONTROL), "-O", action, "-L",
+                                 f"127.0.0.1:{port}:127.0.0.1:{port}", GUEST])
+                if not change.returncode:
+                    active.symmetric_difference_update({port})
+        sys.exit("Se cerró el túnel SSH.")
+    finally:
+        master.terminate()
+        master.wait()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["start", "stop", "restart", "status", "ssh",
+                                           "portainer", "monitor"])
+    action = parser.parse_args().action
+    if os.geteuid() == 0:
+        sys.exit("Ejecuta docker-vm como usuario normal.")
+    os.environ["LC_ALL"] = "C"
+    os.umask(0o077)
+    RUNTIME.mkdir(mode=0o700, exist_ok=True)
+    if action == "monitor":
+        monitor()
+    elif action == "ssh":
+        ssh()
+    elif action == "status":
+        if NAME not in output(*VIRSH, "list", "--all", "--name").splitlines():
+            print("VM sin crear. Ejecuta docker-vm start.")
+            return
+        run(*VIRSH, "dominfo", NAME)
+        run(*VIRSH, "domblkinfo", NAME, "vda", "--human")
+        if running():
+            run(*VIRSH, "dommemstat", NAME)
+            run("docker", "--context", NAME, "ps")
+    else:
+        with (RUNTIME / "lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if action in ("stop", "restart"):
+                stop()
+            if action != "stop":
+                start()
+            if action == "portainer":
+                run("xdg-open", "http://localhost:9000")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, sp.CalledProcessError) as exc:
+        sys.exit(str(exc))

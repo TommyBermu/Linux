@@ -1,0 +1,8 @@
+[Unit]
+Description=Túneles locales y ajuste de memoria de Docker VM
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/docker-vm monitor
+Restart=on-failure
+RestartSec=8

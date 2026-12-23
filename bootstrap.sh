@@ -536,21 +536,6 @@ setup_dns() {
 enable_services() {
 	log "Habilitando servicios base"
 	systemctl enable sddm >/dev/null 2>&1 || warn "No se pudo habilitar sddm"
-	systemctl enable --now docker >/dev/null 2>&1 || warn "No se pudo habilitar/iniciar docker"
-
-	# Añade al usuario al grupo docker para usar docker sin sudo. Requiere
-	# cerrar sesion y volver a entrar (o 'newgrp docker') para que tome efecto.
-	if getent group docker >/dev/null 2>&1; then
-		if ! id -nG "${TARGET_USER}" | tr ' ' '\n' | grep -qx docker; then
-			gpasswd -a "${TARGET_USER}" docker >/dev/null 2>&1 \
-				&& log "Usuario ${TARGET_USER} añadido al grupo docker (re-login para aplicar)" \
-				|| warn "No se pudo añadir ${TARGET_USER} al grupo docker"
-		else
-			log "Usuario ${TARGET_USER} ya esta en el grupo docker"
-		fi
-	else
-		warn "No existe el grupo docker; se omite (¿docker instalado?)"
-	fi
 	systemctl enable bluetooth >/dev/null 2>&1 || true
 
 	# UFW: 'systemctl enable ufw' NO aplica reglas por si solo; UFW guarda su
@@ -560,7 +545,7 @@ enable_services() {
 	if command -v ufw >/dev/null 2>&1; then
 		# Deny entrante, permite saliente: postura estandar de escritorio sin
 		# servicios expuestos (este equipo no corre sshd ni servidores).
-		ufw --force reset >/dev/null 2>&1 || true
+		# Conservar reglas locales. La VM usa SLIRP y túneles en loopback.
 		ufw default deny incoming >/dev/null 2>&1 || warn "ufw: no se pudo fijar deny incoming"
 		ufw default allow outgoing >/dev/null 2>&1 || warn "ufw: no se pudo fijar allow outgoing"
 		ufw --force enable >/dev/null 2>&1 || warn "ufw: no se pudo activar"
@@ -793,28 +778,13 @@ setup_apparmor() {
 	fi
 }
 
-setup_portainer() {
-	log "Desplegando Portainer como servicio systemd (HTTP 9000, solo loopback)"
-	command -v docker >/dev/null 2>&1 || die "Falta docker; agrega docker a paquetes oficiales"
-	systemctl is-active --quiet docker || systemctl start docker || die "No se pudo iniciar docker para desplegar Portainer"
-
-	# Volumen persistente para los datos de Portainer.
-	docker volume inspect portainer_data >/dev/null 2>&1 || docker volume create portainer_data >/dev/null
-
-	# Instala el unit versionado (contenedor manejado por systemd: start/stop).
-	local unit_src="${OVERLAYS_DIR}/etc/systemd/system/portainer.service"
-	if [[ -f "$unit_src" ]]; then
-		cp -f --no-preserve=ownership "$unit_src" /etc/systemd/system/portainer.service
-		systemctl daemon-reload
-		# Si ya existe un contenedor suelto (p. ej. de un run manual), lo quitamos
-		# para que el servicio lo cree limpio.
-		if docker ps -a --format '{{.Names}}' | grep -qx portainer; then
-			docker rm -f portainer >/dev/null 2>&1 || true
-		fi
-		systemctl enable --now portainer.service >/dev/null 2>&1 || warn "No se pudo habilitar/iniciar portainer.service"
-	else
-		warn "No existe ${unit_src}; se omite el servicio de Portainer"
+setup_docker_vm() {
+	# Arch empaqueta cliente y motor juntos. No iniciar el motor local.
+	if systemctl is-active --quiet docker.service || systemctl is-enabled --quiet docker.socket; then
+		warn "Docker local ya configurado. No se detienen contenedores existentes."
 	fi
+	sudo -H -u "$TARGET_USER" mkdir -p -- "$TARGET_HOME/Projects"
+	log "Docker VM: ejecutar docker-vm start como $TARGET_USER tras iniciar sesión"
 }
 
 disable_old_aide_hook() {
@@ -866,14 +836,14 @@ main() {
 	setup_sysctl_hardening
 	setup_firejail
 	setup_apparmor
-	setup_portainer
+	setup_docker_vm
 
 	setup_ssh_key
  
 	log "Bootstrap completo para ${TARGET_USER} (${TARGET_HOME})"
 	log "Reinicia para validar SDDM, GRUB theme y hibernacion"
 
-	log "Portainer disponible en http://localhost:9000 (crea el usuario admin en el primer acceso)"
+	log "Tras docker-vm start: http://localhost:9000 (crea el administrador en el primer acceso)"
 
 	printf '\n'
 	printf '========================================================================\n'

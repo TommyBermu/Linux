@@ -22,7 +22,7 @@ analizalo para este equipo:
 
   - Escritorio Arch Linux, Hyprland/Wayland, uso personal (un solo usuario).
   - NO expone servidor SSH (sshd deshabilitado); ssh se usa solo como cliente.
-  - Tiene docker instalado.
+  - Docker Engine y Portainer están previstos en una VM bajo demanda. Comprueba si hay además un motor local activo.
   - Ya tiene configurados y con timers: aide (chequeo de integridad diario,
     con renovacion manual de la baseline), clamav (escaneo diario de
     descargas/OneDrive/temporales), apparmor (con notificador de denegaciones)
