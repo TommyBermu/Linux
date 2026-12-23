@@ -105,6 +105,11 @@
         "useTwelveHourClock": false,
         "weatherUnits": "Celsius"
     },
+    "session": {
+        "commands": {
+            "logout": ["hyprctl", "dispatch", "hl.dsp.exit()"]
+        }
+    },
     "sidebar": {
         "dragThreshold": 30,
         "enabled": true

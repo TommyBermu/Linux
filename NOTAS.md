@@ -1,5 +1,15 @@
 # Notas y problemas conocidos
 
+## Pantalla negra al cerrar sesión desde Caelestia (resuelto)
+
+Con Caelestia 2.6.0 e Hyprland 0.57.2, el botón de cerrar sesión a veces
+dejaba la pantalla negra con el cursor. Se confirmó que vuelve a SDDM al
+configurar `session.commands.logout` como `["hyprctl", "dispatch", "hl.dsp.exit()"]`
+en `overlays/home/.config/caelestia/shell.json`.
+
+El bootstrap copia este archivo a `~/.config/caelestia/shell.json` mediante
+`apply_overlays`. El script `clst.sh` solo reinstala el QML y el GIF.
+
 ## quickshell-git vs noctalia-qs (Caelestia no inicia)
 
 ### Síntoma
