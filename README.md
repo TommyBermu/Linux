@@ -61,8 +61,42 @@ El stack de seguridad lo arma `setup_security_baseline()` + `setup_apparmor()`:
 
 ## Scripts auxiliares
 
-- `update-lists.sh` — regenera `paquetes-oficiales.txt` y `paquetes-aur.txt` desde
-  el sistema actual. Correlo antes de commitear para refrescar las listas.
 - `clst.sh` — reaplica la config de quickshell (Caelestia) tras cada actualizacion
   que la sobrescribe. Se ejecuta con `sudo`.
 
+
+
+## Guardar cambios del equipo en el repo
+
+Desde la raíz del repo, con Python 3, Git y pacman, sin sudo:
+
+```bash
+./sync.py overlays --grub --dry-run  # comparar también el tema de GRUB
+./sync.py --dry-run       # ver diferencias sin guardar
+./sync.py                 # elegir overlays y paquetes
+./sync.py overlays        # solo archivos
+./sync.py paquetes        # solo paquetes
+./sync.py paquetes --bajas # incluir posibles bajas de las listas
+```
+
+Si falta permiso para leer el tema Yorha, el modo interactivo ofrece usar
+sudo una vez para leer esos archivos. Elige Enter para omitirlos. Con
+`--dry-run` solo se solicita sudo si añades `--grub`. Las escrituras en el
+repo siempre se hacen como tu usuario.
+
+Pulsa `d` para ver el diff de un archivo, `s` para seleccionarlo, Enter para
+omitirlo o `q` para cancelar toda la selección. Al final confirma con `s`.
+Revisa `git diff` antes de hacer commit, especialmente por posibles secretos.
+Los cambios omitidos vuelven a ofrecerse mientras exista la diferencia.
+
+- Solo compara archivos ya presentes en overlays, por contenido. Si el repo
+  tiene cambios locales, revisa el diff antes de reemplazarlos. El sistema
+  instalado puede ser más antiguo. Los enlaces duros como .bashrc ya comparten
+  contenido y quedan fuera de la selección.
+- Se conservan archivos ausentes, inaccesibles, enlaces simbólicos y la
+  plantilla de sudoers. Usa `--dry-run` para ver las rutas omitidas por errores.
+  QuickShell, SDDM, Nipe y el tema lambda se leen de sus rutas de uso.
+- Las listas se comparan con paquetes explícitos de repos y foráneos según
+  pacman. Un paquete foráneo puede ser local, comprueba que exista en el AUR.
+  Se ofrecen altas y cambios de lista. Con `--bajas` también puedes quitar
+  entradas que ya no figuran como explícitas. Esto solo edita el repo.
