@@ -195,3 +195,4 @@ venv() {
 }
 
 [[ "$TERM_PROGRAM" == "kiro" ]] && . "$(kiro --locate-shell-integration-path bash)"
+export PATH="$HOME/.npm-global/bin:$PATH"

@@ -77,7 +77,7 @@ hl.bind(vars.kbWindowGroupCycleNext, hl.dsp.group.next(), { repeating = true })
 hl.bind(vars.kbWindowGroupCyclePrev, hl.dsp.group.prev(), { repeating = true })
 hl.bind(vars.kbToggleGroup, hl.dsp.group.toggle())
 hl.bind(vars.kbUngroup, hl.dsp.window.move({ out_of_group = true }))
-hl.bind("SUPER + SHIFT + Comma", hl.dsp.group.lock_active())
+hl.bind("SUPER + SHIFT + Comma", hl.dsp.group.lock())
 
 -- Window actions
 hl.bind("SUPER + H", hl.dsp.focus({ direction = "left" }))
