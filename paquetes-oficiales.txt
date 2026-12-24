@@ -89,11 +89,13 @@ libpulse
 libslirp
 libva-intel-driver
 libvirt
-linux
 linux-cachyos
+linux-cachyos-hardened
+linux-cachyos-hardened-headers
 linux-cachyos-headers
 linux-firmware
-linux-headers
+linux-lts
+linux-lts-headers
 lynis
 macchanger
 man-db

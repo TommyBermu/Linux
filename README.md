@@ -4,7 +4,7 @@ Script para dejar una instalacion nueva de Arch igual a mi setup (paquetes + con
 
 ## Requisitos
 
-- Arch ya instalado
+- Arch ya instalado con GRUB UEFI, ESP FAT32 montada en `/boot` y raíz ext4, según el perfil de Archinstall.
 - Usuario normal creado
 - Repositorio clonado en la maquina destino
 
@@ -21,9 +21,9 @@ El script detecta automaticamente el usuario que ejecuto sudo (`SUDO_USER`).
 
 1. Configura clave SSH para el usuario.
 2. Clona/actualiza oh-my-bash en `~/.config/oh-my-bash` y copia el tema lambda.
-3. Configura el repo de CachyOS e instala sus kernels (`linux-cachyos` y
-   `linux-cachyos-hardened` con sus headers).
-4. Configura el repo de BlackArch, instala `nipe` y coloca el `Status.pm` propio
+3. Configura los repos de CachyOS y BlackArch e instala tres kernels con sus headers
+   (`linux-lts`, `linux-cachyos` y `linux-cachyos-hardened`).
+4. Instala `nipe` desde BlackArch y coloca el `Status.pm` propio
    en `/usr/share/nipe/lib/Nipe/Utils/Status.pm`.
 5. Instala paquetes oficiales (`paquetes-oficiales.txt`).
 6. Instala paquetes AUR (`paquetes-aur.txt`) **uno por uno** (un fallo no aborta
@@ -31,10 +31,20 @@ El script detecta automaticamente el usuario que ejecuto sudo (`SUDO_USER`).
 7. Copia overlays de home, binarios, quickshell (via `clst.sh`) y SDDM.
 8. Clona nvim/tmux e instala TPM + plugins.
 9. Crea/configura `/swapfile` (16GB) y ajusta resume para hibernacion.
-10. Regenera `mkinitcpio` y `grub.cfg`.
+10. Regenera `mkinitcpio` y valida las entradas de los tres kernels antes de sustituir `grub.cfg`.
+    Si falla el swap, mkinitcpio o la generación de GRUB, detiene el bootstrap. La hibernación se comprueba tras reiniciar.
 11. Habilita SDDM, Bluetooth y UFW. Prepara Docker y Portainer en una VM bajo demanda.
 
 ## Seguridad
+
+- **Repositorios.** Se actualiza Arch antes de añadir CachyOS y BlackArch.
+  Ambos instaladores se verifican con SHA-256 y se adaptan en una copia
+  temporal para exigir una actualización completa. CachyOS conserva la
+  detección de CPU y usa la huella completa de su llave de firma. Si cambia
+  alguna descarga, revisa el código del instalador y las adaptaciones antes
+  de actualizar el hash en `bootstrap.sh`. El hash de [CachyOS](https://github.com/CachyOS/cachyos-repo-add-script)
+  corresponde al archivo revisado y el de [BlackArch](https://www.blackarch.org/downloads.html)
+  es el publicado por el proyecto.
 
 El stack de seguridad lo arma `setup_security_baseline()` + `setup_apparmor()`:
 

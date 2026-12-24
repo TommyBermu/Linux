@@ -6,22 +6,49 @@ OVERLAYS_DIR="${REPO_DIR}/overlays"
 OFFICIAL_LIST="${REPO_DIR}/paquetes-oficiales.txt"
 AUR_LIST="${REPO_DIR}/paquetes-aur.txt"
 
-TARGET_USER="${SUDO_USER:-$(whoami)}"
-TARGET_HOME="$(getent passwd "${TARGET_USER}" | cut -d: -f6)"
+TARGET_USER="${SUDO_USER:-}"
+TARGET_HOME=""
 SWAP_SIZE_GB="${SWAP_SIZE_GB:-16}"
 SWAP_FILE="${SWAP_FILE:-/swapfile}"
+STEP="requisitos"
+WARNINGS=()
+REQUIRED_OFFICIAL_PACKAGES=(aide git grub mkinitcpio hyprland sddm networkmanager iwd zram-generator ufw openssh)
+REQUIRED_AUR_PACKAGES=(quickshell-git caelestia-shell caelestia-cli caelestia-sddm-locklike-git)
 
 log() {
 	printf '[*] %s\n' "$*"
 }
 
 warn() {
+	WARNINGS+=("$STEP: $*")
 	printf '[!] %s\n' "$*" >&2
 }
 
 die() {
 	printf '[x] %s\n' "$*" >&2
 	exit 1
+}
+
+run_step() {
+	STEP="$1"
+	"$@"
+}
+
+finish() {
+	local rc="$1" message
+	trap - EXIT
+	if (( rc != 0 )); then
+		printf '[x] Bootstrap incompleto en %s (codigo %s). Corrige el fallo antes de continuar.\n' "$STEP" "$rc" >&2
+	elif (( ${#WARNINGS[@]} )); then
+		log "Bootstrap finalizado con ${#WARNINGS[@]} aviso(s). Revisalos antes de reiniciar."
+	else
+		log "Bootstrap completo para ${TARGET_USER} (${TARGET_HOME})"
+		log "Reinicia para validar SDDM, GRUB theme y hibernacion"
+	fi
+	for message in "${WARNINGS[@]}"; do
+		printf '  [!] %s\n' "$message" >&2
+	done
+	exit "$rc"
 }
 
 require_root() {
@@ -33,14 +60,22 @@ require_root() {
 require_files() {
 	[[ -d "$OVERLAYS_DIR" ]] || die "No existe overlays en ${OVERLAYS_DIR}"
 	[[ -f "$OFFICIAL_LIST" ]] || die "No existe ${OFFICIAL_LIST}"
-	[[ -f "$AUR_LIST" ]] || warn "No existe ${AUR_LIST}; se omitira AUR"
+	[[ -f "$AUR_LIST" ]] || die "No existe ${AUR_LIST}; falta la lista del escritorio"
+	[[ -f "$REPO_DIR/clst.sh" && -f "$OVERLAYS_DIR/etc/sddm/sddm.conf" ]] ||
+		die "Faltan archivos de instalacion del escritorio"
 }
 
 require_target_user() {
 	[[ -n "${TARGET_USER}" ]] || die "No se pudo detectar usuario objetivo"
 	id "${TARGET_USER}" >/dev/null 2>&1 || die "No existe el usuario ${TARGET_USER}"
+	[[ "$(id -u "$TARGET_USER")" != 0 && "$(id -u "$TARGET_USER")" == "${SUDO_UID:-}" ]] ||
+		die "Ejecuta el bootstrap con sudo desde tu usuario normal"
+	TARGET_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6)"
 	[[ -n "${TARGET_HOME}" ]] || die "No se pudo detectar HOME para ${TARGET_USER}"
-	[[ -d "${TARGET_HOME}" ]] || die "No existe HOME de ${TARGET_USER}: ${TARGET_HOME}"
+	[[ "$TARGET_HOME" == /* && "$TARGET_HOME" != / && "$TARGET_HOME" != /root &&
+		-d "$TARGET_HOME" && "$(realpath -e "$TARGET_HOME")" == "$TARGET_HOME" &&
+		"$(stat -c %u "$TARGET_HOME")" == "$(id -u "$TARGET_USER")" ]] ||
+		die "HOME invalido para ${TARGET_USER}: ${TARGET_HOME}"
 }
 
 setup_ssh_key() {
@@ -50,8 +85,8 @@ setup_ssh_key() {
 	log "Configurando clave SSH para ${TARGET_USER}"
 	pacman -S --noconfirm --needed openssh || true
 
-	sudo -u "${TARGET_USER}" mkdir -p "${ssh_dir}"
-	chmod 700 "${ssh_dir}"
+	sudo -H -u "${TARGET_USER}" mkdir -p "${ssh_dir}"
+	sudo -H -u "${TARGET_USER}" chmod 700 "${ssh_dir}"
 
 	if [[ ! -f "${key_file}" ]]; then
 		local host
@@ -70,10 +105,11 @@ setup_ssh_key() {
 		sudo -u "${TARGET_USER}" bash -c "ssh-keyscan -t ed25519 github.com >> '${ssh_dir}/known_hosts' 2>/dev/null" || true
 	fi
 
-	chown -R "${TARGET_USER}:${TARGET_USER}" "${ssh_dir}"
-	chmod 600 "${key_file}"
-	chmod 644 "${key_file}.pub"
-	[[ -f "${ssh_dir}/known_hosts" ]] && chmod 644 "${ssh_dir}/known_hosts"
+	sudo -H -u "${TARGET_USER}" chmod 600 "${key_file}"
+	sudo -H -u "${TARGET_USER}" chmod 644 "${key_file}.pub"
+	if [[ -f "${ssh_dir}/known_hosts" ]]; then
+		sudo -H -u "${TARGET_USER}" chmod 644 "${ssh_dir}/known_hosts"
+	fi
 }
 
 setup_git_global() {
@@ -81,23 +117,25 @@ setup_git_global() {
 	sudo -u "${TARGET_USER}" git config --global init.defaultBranch main
 }
 
+install_repo_prerequisites() {
+	# Actualizar Arch antes de instalar herramientas o agregar otras fuentes.
+	pacman -Syu --noconfirm --needed archlinux-keyring git gawk gcc curl gnupg
+}
+
 setup_oh_my_bash() {
 	local omb_dir="${TARGET_HOME}/.config/oh-my-bash"
 
 	log "Configurando oh-my-bash en .config/oh-my-bash"
-	pacman -S --noconfirm --needed git || true
 	sudo -u "${TARGET_USER}" mkdir -p "${TARGET_HOME}/.config"
 
 	if [[ ! -d "${omb_dir}/.git" ]]; then
-		rm -rf "${omb_dir}"
+		sudo -H -u "${TARGET_USER}" rm -rf "${omb_dir}"
 		sudo -u "${TARGET_USER}" git clone --depth 1 https://github.com/ohmybash/oh-my-bash.git "${omb_dir}"
 	else
 		sudo -u "${TARGET_USER}" git -C "${omb_dir}" pull --ff-only || true
 	fi
 
-    cp -f "${OVERLAYS_DIR}/home/.config/oh-my-bash/lambda.theme.sh" "${omb_dir}/themes/lambda/lambda.theme.sh"
-
-	chown -R "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/.config"
+	sudo -H -u "${TARGET_USER}" cp -T --remove-destination "${OVERLAYS_DIR}/home/.config/oh-my-bash/lambda.theme.sh" "${omb_dir}/themes/lambda/lambda.theme.sh"
 }
 
 setup_nvim_tmux() {
@@ -108,7 +146,7 @@ setup_nvim_tmux() {
 	log "Configurando nvim desde GitHub"
 	sudo -u "${TARGET_USER}" mkdir -p "${TARGET_HOME}/.config"
 	if [[ ! -d "${nvim_dir}/.git" ]]; then
-		rm -rf "${nvim_dir}"
+		sudo -H -u "${TARGET_USER}" rm -rf "${nvim_dir}"
 		sudo -u "${TARGET_USER}" git clone --depth 1 https://github.com/TommyBermu/nvim.git "${nvim_dir}"
 	else
 		sudo -u "${TARGET_USER}" git -C "${nvim_dir}" pull --ff-only || true
@@ -120,7 +158,7 @@ setup_nvim_tmux() {
 
 	log "Configurando tmux desde GitHub"
 	if [[ ! -d "${tmux_dir}/.git" ]]; then
-		rm -rf "${tmux_dir}"
+		sudo -H -u "${TARGET_USER}" rm -rf "${tmux_dir}"
 		sudo -u "${TARGET_USER}" git clone --depth 1 https://github.com/TommyBermu/tmux.git "${tmux_dir}"
 	else
 		sudo -u "${TARGET_USER}" git -C "${tmux_dir}" pull --ff-only || true
@@ -129,7 +167,7 @@ setup_nvim_tmux() {
 	log "Instalando TPM"
 	sudo -u "${TARGET_USER}" mkdir -p "${tmux_dir}/plugins"
 	if [[ ! -d "${tpm_dir}/.git" ]]; then
-		rm -rf "${tpm_dir}"
+		sudo -H -u "${TARGET_USER}" rm -rf "${tpm_dir}"
 		sudo -u "${TARGET_USER}" git clone --depth 1 https://github.com/tmux-plugins/tpm "${tpm_dir}"
 	else
 		sudo -u "${TARGET_USER}" git -C "${tpm_dir}" pull --ff-only || true
@@ -142,23 +180,31 @@ setup_nvim_tmux() {
 		warn "No existe install_plugins en ${tpm_dir}/bin"
 	fi
 
-	chown -R "${TARGET_USER}:${TARGET_USER}" "${nvim_dir}" "${tmux_dir}"
 }
 
 setup_cachyos_repo() {
 	log "Configurando repos de CachyOS con cachyos-repo.sh oficial"
-	# Nota de seguridad: CachyOS no publica un checksum estable del tarball, asi
-	# que esto se ejecuta sin verificar (su metodo oficial es curl|bash). Confia
-	# en HTTPS + el origen; es nuestra mayor superficie de confianza en terceros.
-	command -v curl >/dev/null 2>&1 || die "Falta curl; instala curl y vuelve a ejecutar"
-	pacman -S --noconfirm --needed gawk || true
-
-	local tmp_dir
+	local repos tmp_dir
+	repos="$(pacman-conf --repo-list)"
+	if grep -Fxq cachyos <<< "$repos"; then
+		pacman -Qq cachyos-keyring cachyos-mirrorlist >/dev/null ||
+			die "CachyOS configurado parcialmente; falta llavero o mirrorlist"
+		log "CachyOS ya configurado; se conservan los repositorios y espejos"
+		return
+	fi
+	# Archivo revisado y cotejado con https://github.com/CachyOS/cachyos-repo-add-script.
+	# SHA-256 fijado por el bootstrap (no es un checksum publicado por CachyOS).
+	local repo_sha256="5b3ba76080b570d9935e10ace5ef16f43667289b08752b03333a6546f0910020"
 	tmp_dir="$(mktemp -d /tmp/cachyos-repo.XXXXXX)"
 
-	if ! curl -fsSL https://mirror.cachyos.org/cachyos-repo.tar.xz -o "${tmp_dir}/cachyos-repo.tar.xz"; then
+	if ! curl --proto '=https' --proto-redir '=https' -fsSL https://mirror.cachyos.org/cachyos-repo.tar.xz -o "${tmp_dir}/cachyos-repo.tar.xz"; then
 		rm -rf "$tmp_dir"
 		die "No se pudo descargar cachyos-repo.tar.xz de CachyOS"
+	fi
+
+	if ! printf '%s  %s\n' "$repo_sha256" "${tmp_dir}/cachyos-repo.tar.xz" | sha256sum -c --status; then
+		rm -rf "$tmp_dir"
+		die "Cambio el instalador de CachyOS; revisa la nueva version antes de actualizar su SHA-256"
 	fi
 
 	if ! tar -xf "${tmp_dir}/cachyos-repo.tar.xz" -C "$tmp_dir"; then
@@ -166,59 +212,79 @@ setup_cachyos_repo() {
 		die "No se pudo extraer cachyos-repo.tar.xz"
 	fi
 
+	# Aplicar cambios solo a esta version verificada: huella completa de la
+	# llave publicada por CachyOS y actualizacion completa obligatoria.
+	sed -i \
+		-e 's/F3B607488DB35A47/882DCFE48E2051D48E2562ABF3B607488DB35A47/g' \
+		-e 's/--keyserver keyserver.ubuntu.com/--keyserver hkps:\/\/keyserver.ubuntu.com:443/' \
+		-e 's/^    pacman -U /    pacman -U --noconfirm /' \
+		-e 's/^    pacman -Syu$/    pacman -Syu --noconfirm/' \
+		-e 's/\(gawk -i inplace -f \$gawk_script \$pacman_conf_cachyos\) || true/\1/' \
+		"${tmp_dir}/cachyos-repo/cachyos-repo.sh"
+	grep -Fxq '    pacman -Syu --noconfirm' "${tmp_dir}/cachyos-repo/cachyos-repo.sh" ||
+		die "La adaptacion del instalador de CachyOS requiere revision"
 	if ! (cd "${tmp_dir}/cachyos-repo" && bash ./cachyos-repo.sh --install); then
 		rm -rf "$tmp_dir"
 		die "Fallo ejecutando cachyos-repo.sh de CachyOS"
 	fi
 
 	rm -rf "$tmp_dir"
+	repos="$(pacman-conf --repo-list)"
+	grep -Fxq cachyos <<< "$repos" || die "CachyOS no quedo configurado en pacman"
+	pacman -Qq cachyos-keyring cachyos-mirrorlist >/dev/null ||
+		die "Falta el llavero o mirrorlist de CachyOS"
 }
 
 install_cachyos_kernels() {
-	log "Instalando kernels de CachyOS (normal + hardened con headers)"
+	log "Instalando kernels LTS y CachyOS (normal + hardened con headers)"
 
 	local kernels=(
+		linux-lts
+		linux-lts-headers
 		linux-cachyos
 		linux-cachyos-headers
 		linux-cachyos-hardened
 		linux-cachyos-hardened-headers
 	)
 
-	# Refresca la base de datos para ver los paquetes del repo recien agregado.
-	pacman -Sy --noconfirm || warn "No se pudo refrescar la base de datos de pacman"
-
-	local pkg
-	for pkg in "${kernels[@]}"; do
-		if pacman -Si "$pkg" >/dev/null 2>&1; then
-			pacman -S --noconfirm --needed "$pkg" || warn "Fallo instalando kernel ${pkg}"
-		else
-			warn "Kernel no encontrado en repos (¿CachyOS configurado?): ${pkg}"
-		fi
-	done
+	# Ambos instaladores ya hicieron una actualizacion completa.
+	pacman -S --noconfirm --needed "${kernels[@]}" ||
+		die "Fallo instalando los tres kernels requeridos"
 }
 
 setup_blackarch_repo() {
-    pacman -Syy --noconfirm
 	log "Configurando BlackArch (obligatorio) con strap.sh oficial"
-	command -v curl >/dev/null 2>&1 || die "Falta curl; instala curl y vuelve a ejecutar"
+	local repos
+	repos="$(pacman-conf --repo-list)"
+	if grep -Fxq blackarch <<< "$repos"; then
+		pacman -Qq blackarch-keyring blackarch-mirrorlist >/dev/null ||
+			die "BlackArch configurado parcialmente; falta llavero o mirrorlist"
+		log "BlackArch ya configurado; se conservan los espejos"
+		return
+	fi
 
 	local tmp_strap
 	tmp_strap="$(mktemp /tmp/blackarch-strap.XXXXXX.sh)"
-	if ! curl -fsSL https://blackarch.org/strap.sh -o "$tmp_strap"; then
+	if ! curl --proto '=https' --proto-redir '=https' -fsSL https://blackarch.org/strap.sh -o "$tmp_strap"; then
 		rm -f "$tmp_strap"
 		die "No se pudo descargar strap.sh de BlackArch"
 	fi
 
-	# Verifica el SHA1 oficial publicado en https://www.blackarch.org/downloads.html
-	# ANTES de ejecutar como root. Protege contra un mirror/descarga alterados.
-	# Nota: si BlackArch actualiza strap.sh este hash cambiara y la verificacion
-	# fallara a proposito; actualiza el valor tras revisar el nuevo script.
-	local strap_sha1="d338a4bb95d9e09f97508da68ac9e17d963b85f6"
-	if ! printf '%s  %s\n' "$strap_sha1" "$tmp_strap" | sha1sum -c --status; then
+	# SHA-256 oficial publicado en https://www.blackarch.org/downloads.html.
+	local strap_sha256="dc0737cc75d64d03e9ec2212f989f17cdcf0162c2db5980e256093e293abfb8b"
+	if ! printf '%s  %s\n' "$strap_sha256" "$tmp_strap" | sha256sum -c --status; then
 		rm -f "$tmp_strap"
-		die "strap.sh de BlackArch no coincide con el SHA1 esperado (${strap_sha1}); se aborta por seguridad"
+		die "Cambio strap.sh de BlackArch; revisa la nueva version antes de actualizar su SHA-256"
 	fi
 
+	# El strap verificado sincroniza y luego pregunta si se actualiza. Sustituir
+	# ese bloque por una actualizacion completa que aborte ante cualquier fallo.
+	sed -i \
+		-e '/^  if pacman_update; then$/,/^  fi$/c\  pacman -Syu --noconfirm || err "Full system upgrade failed"' \
+		-e 's/^  pacman -S --noconfirm blackarch-mirrorlist$/  pacman -S --noconfirm blackarch-mirrorlist || err "Mirrorlist installation failed"/' \
+		"$tmp_strap"
+	grep -Fxq '  pacman -Syu --noconfirm || err "Full system upgrade failed"' "$tmp_strap" ||
+		die "La adaptacion de strap.sh requiere revision"
 	chmod +x "$tmp_strap"
 	if ! bash "$tmp_strap"; then
 		rm -f "$tmp_strap"
@@ -227,6 +293,10 @@ setup_blackarch_repo() {
 
 	rm -f "$tmp_strap"
 
+	repos="$(pacman-conf --repo-list)"
+	grep -Fxq blackarch <<< "$repos" || die "BlackArch no quedo configurado en pacman"
+	pacman -Qq blackarch-keyring blackarch-mirrorlist >/dev/null ||
+		die "Falta el llavero o mirrorlist de BlackArch"
 	if [[ ! -f /etc/pacman.d/blackarch-mirrorlist ]]; then
 		die "BlackArch no quedo configurado: falta /etc/pacman.d/blackarch-mirrorlist"
 	fi
@@ -265,25 +335,38 @@ read_pkg_list() {
 	grep -Ev '^[[:space:]]*(#|$)' "$file" || true
 }
 
+package_failed() {
+	local pkg="$1" message="$2" required
+	for required in "${REQUIRED_OFFICIAL_PACKAGES[@]}" "${REQUIRED_AUR_PACKAGES[@]}"; do
+		[[ "$pkg" != "$required" ]] || die "$message (paquete esencial)"
+	done
+	warn "$message"
+}
+
+verify_required_packages() {
+	local pkg
+	for pkg in "$@"; do
+		pacman -Qq "$pkg" >/dev/null || die "Falta instalar el paquete esencial $pkg"
+	done
+}
+
 install_official_packages() {
 	log "Instalando paquetes oficiales"
 	mapfile -t pkgs < <(read_pkg_list "$OFFICIAL_LIST")
 
 	if (( ${#pkgs[@]} == 0 )); then
-		warn "Lista oficial vacia"
-		return 0
+		die "Lista oficial vacia"
 	fi
-
-	pacman -Syu --noconfirm
 
 	local pkg
 	for pkg in "${pkgs[@]}"; do
 		if pacman -Si "$pkg" >/dev/null 2>&1; then
-			pacman -S --noconfirm --needed "$pkg" || warn "Fallo instalando ${pkg}"
+			pacman -S --noconfirm --needed "$pkg" || package_failed "$pkg" "Fallo instalando ${pkg}"
 		else
-			warn "Paquete no encontrado en repos actuales: ${pkg}"
+			package_failed "$pkg" "Paquete no encontrado en repos actuales: ${pkg}"
 		fi
 	done
+	verify_required_packages "${REQUIRED_OFFICIAL_PACKAGES[@]}"
 }
 
 ensure_paru() {
@@ -320,7 +403,7 @@ install_quickshell_first() {
 	# para que no bloquee la instalacion de quickshell-git.
 	if pacman -Qq noctalia-qs >/dev/null 2>&1; then
 		warn "noctalia-qs presente; se elimina (-Rdd) para liberar el provides quickshell-git"
-		pacman -Rdd --noconfirm noctalia-qs || warn "No se pudo eliminar noctalia-qs"
+		pacman -Rdd --noconfirm noctalia-qs || die "No se pudo eliminar noctalia-qs"
 	fi
 
 	# --aur fuerza a paru a tomar el paquete del AUR y no un proveedor del repo.
@@ -328,12 +411,13 @@ install_quickshell_first() {
 		set -euo pipefail
 		paru -S --noconfirm --needed --sudoloop --aur quickshell-git
 	'; then
-		warn "Fallo instalando aur/quickshell-git; caelestia-shell podria caer en noctalia-qs"
+		die "Fallo instalando aur/quickshell-git"
 	fi
+	verify_required_packages quickshell-git
 }
 
 install_aur_packages() {
-	[[ -f "$AUR_LIST" ]] || return 0
+	[[ -f "$AUR_LIST" ]] || die "No existe ${AUR_LIST}"
 
 	log "Instalando paquetes AUR"
 	ensure_paru
@@ -342,8 +426,7 @@ install_aur_packages() {
 
 	mapfile -t aur_pkgs < <(read_pkg_list "$AUR_LIST")
 	if (( ${#aur_pkgs[@]} == 0 )); then
-		warn "Lista AUR vacia"
-		return 0
+		die "Lista AUR vacia"
 	fi
 
 	# Instalacion en serie: un paquete por iteracion para que el fallo de uno
@@ -355,9 +438,17 @@ install_aur_packages() {
 			set -euo pipefail
 			paru -S --noconfirm --needed --sudoloop "$AUR_PKG"
 		'; then
-			warn "Fallo instalando paquete AUR: ${pkg}"
+			package_failed "$pkg" "Fallo instalando paquete AUR: ${pkg}"
 		fi
 	done
+	verify_required_packages "${REQUIRED_AUR_PACKAGES[@]}"
+}
+
+verify_desktop() {
+	sudo -H -u "$TARGET_USER" qs --version || die "QuickShell no arranca (revisa Qt)"
+	sudo -H -u "$TARGET_USER" Hyprland --version || die "Hyprland no arranca"
+	[[ -s /usr/share/sddm/themes/caelestia/Main.qml && -s /usr/share/sddm/themes/caelestia/theme.conf ]] ||
+		die "Tema Caelestia de SDDM incompleto"
 }
 
 apply_overlays() {
@@ -366,8 +457,11 @@ apply_overlays() {
 	log "Aplicando overlays de binarios"
 	if [[ -d "${OVERLAYS_DIR}/bin" ]]; then
 		mkdir -p /usr/local/bin
-		cp -rf --no-preserve=ownership "${OVERLAYS_DIR}/bin/." /usr/local/bin/
-		chmod -R a+rx /usr/local/bin
+		local src
+		for src in "${OVERLAYS_DIR}"/bin/*; do
+			[[ -f "$src" && ! -L "$src" ]] || die "Binario de overlay invalido: $src"
+			install -T -o root -g root -m 0755 "$src" "/usr/local/bin/${src##*/}"
+		done
 	fi
 
 	log "Aplicando overlays de HOME"
@@ -378,11 +472,9 @@ apply_overlays() {
 			cd "${OVERLAYS_DIR}/home"
 			tar -cf - .
 		) | (
-			cd "$home_dst"
-			tar -xf -
+			sudo -H -u "${TARGET_USER}" tar -xf - -C "$home_dst" \
+				--no-same-owner --no-same-permissions --no-overwrite-dir
 		)
-
-		chown -R "${TARGET_USER}:${TARGET_USER}" "$home_dst"
 	fi
 
 	log "Enlazando Documents y Pictures a OneDrive"
@@ -398,7 +490,7 @@ apply_overlays() {
 		# reemplazamos solo si es un symlink; una carpeta real con datos NO se
 		# toca para no borrar archivos del usuario.
 		if [[ -L "${home_dst}/${link}" ]]; then
-			rm -f "${home_dst}/${link}"
+			sudo -H -u "${TARGET_USER}" rm -f "${home_dst}/${link}"
 		elif [[ -e "${home_dst}/${link}" ]]; then
 			warn "${home_dst}/${link} existe y no es symlink; se deja intacto (revisar a mano)"
 			continue
@@ -416,27 +508,118 @@ setup_quickshell() {
 	log "Aplicando overlays de quickshell (Caelestia) via clst.sh"
 
 	local clst="${REPO_DIR}/clst.sh"
-	if [[ ! -f "$clst" ]]; then
-		warn "No existe ${clst}; se omite quickshell"
-		return 0
-	fi
-
-	bash "$clst" || warn "clst.sh fallo aplicando la config de quickshell"
+	[[ -f "$clst" ]] || die "No existe ${clst}"
+	bash "$clst" || die "clst.sh fallo aplicando la config de quickshell"
 }
 
 get_swap_offset() {
 	local fstype
 	fstype="$(findmnt -no FSTYPE -T "$SWAP_FILE")"
 
-	if [[ "$fstype" == "btrfs" ]] && command -v btrfs >/dev/null 2>&1; then
-		btrfs inspect-internal map-swapfile -r "$SWAP_FILE"
-	else
-		filefrag -v "$SWAP_FILE" | awk '$1=="0:"{gsub(/\.+/,"",$4); print $4; exit}'
+	case "$fstype" in
+		btrfs) btrfs inspect-internal map-swapfile -r "$SWAP_FILE" ;;
+		ext4) LC_ALL=C filefrag -v -b"$(getconf PAGESIZE)" "$SWAP_FILE" |
+			awk '$1=="0:" && $2 ~ /^0\.\./ {sub(/\.\.$/,"",$4); print $4}' ;;
+		*) die "Filesystem de swap no admitido: $fstype" ;;
+	esac
+}
+
+check_boot() {
+	[[ -d /sys/firmware/efi && -s /etc/default/grub && -s /boot/grub/grub.cfg ]] ||
+		die "Se requiere GRUB instalado en modo UEFI desde Archinstall"
+	if ! mountpoint -q /boot || [[ "$(findmnt -nro FSTYPE -M /boot)" != vfat ]]; then
+		die "/boot debe ser la ESP FAT32 montada"
 	fi
+	grub-script-check /boot/grub/grub.cfg || die "La configuracion existente de GRUB no es valida"
+
+	# Estimar el espacio de los kernels que faltan con las imagenes LTS existentes.
+	local kernel missing=0 bytes=0 image free
+	for kernel in linux-lts linux-cachyos linux-cachyos-hardened; do
+		if [[ ! -s "/boot/vmlinuz-$kernel" || ! -s "/boot/initramfs-$kernel.img" ]]; then
+			(( missing += 1 ))
+		fi
+	done
+	for image in /boot/vmlinuz-linux-lts /boot/initramfs-linux-lts*.img; do
+		[[ -f "$image" ]] || continue
+		(( bytes += $(stat -c %s "$image") ))
+	done
+	free="$(df -B1 --output=avail /boot | awk 'NR==2 {print $1}')"
+	[[ "$free" =~ ^[0-9]+$ ]] || die "No se pudo comprobar el espacio de /boot"
+	log "Espacio libre en /boot: $((free / 1024**2)) MiB"
+	# Es una estimacion. La instalacion y mkinitcpio comprobaran la escritura real.
+	(( free > missing * bytes )) || die "Espacio estimado insuficiente en /boot para los kernels"
+}
+
+check_swap() {
+	[[ "$SWAP_SIZE_GB" =~ ^[1-9][0-9]{0,3}$ ]] || die "SWAP_SIZE_GB invalido"
+	[[ "$SWAP_FILE" =~ ^/[a-zA-Z0-9_./-]+$ && "$(realpath -m "$SWAP_FILE")" == "$SWAP_FILE" &&
+		! -L "$SWAP_FILE" ]] || die "SWAP_FILE invalido o enlazado"
+	local dir fstype free
+	dir="$(dirname "$SWAP_FILE")"
+	[[ -d "$dir" ]] || die "No existe el directorio de swap: $dir"
+	fstype="$(findmnt -nro FSTYPE -T "$dir")"
+	[[ "$fstype" == ext4 || "$fstype" == btrfs ]] || die "Swap requiere ext4 o Btrfs"
+	if [[ "$fstype" == btrfs ]]; then
+		command -v btrfs >/dev/null || die "Falta btrfs-progs"
+	fi
+	while [[ "$dir" != / ]]; do
+		if [[ "$(stat -c %u "$dir")" != 0 ]] ||
+			(( (8#$(stat -c %a "$dir") & 022) != 0 )); then
+			die "Directorio de swap inseguro: $dir"
+		fi
+		dir="$(dirname "$dir")"
+	done
+	if [[ -e "$SWAP_FILE" ]]; then
+		[[ -f "$SWAP_FILE" && "$(stat -c '%u:%a:%h' "$SWAP_FILE")" == 0:600:1 ]] ||
+			die "Swap existente con tipo, propietario, permisos o enlaces invalidos"
+		[[ "$(blkid -p -s TYPE -o value "$SWAP_FILE")" == swap ]] ||
+			die "$SWAP_FILE no es swap; se conserva"
+		(( $(stat -c %s "$SWAP_FILE") >= SWAP_SIZE_GB * 1024**3 )) ||
+			die "Swap existente menor que SWAP_SIZE_GB"
+	else
+		free="$(df -B1 --output=avail "$(dirname "$SWAP_FILE")" | awk 'NR==2 {print $1}')"
+		(( free > SWAP_SIZE_GB * 1024**3 )) || die "Espacio insuficiente para el swapfile"
+	fi
+}
+
+configure_resume_hook() {
+	local conf=/etc/mkinitcpio.conf file line hook has_systemd=no has_udev=no has_fs=no
+	local -a hooks=() updated=()
+	for file in /etc/mkinitcpio.conf.d/*.conf; do
+		[[ -f "$file" ]] || continue
+		if grep -Eq '^[[:space:]]*HOOKS[[:space:]]*\+?=' "$file"; then
+			die "Revisa los HOOKS personalizados en $file"
+		fi
+	done
+	line="$(grep -E '^[[:blank:]]*HOOKS[[:blank:]]*\+?=' "$conf")" ||
+		die "Faltan HOOKS activos en $conf"
+	local pattern='^[[:blank:]]*HOOKS=\(([a-zA-Z0-9_.[:blank:]-]+)\)[[:blank:]]*(#.*)?$'
+	[[ "$line" != *$'\n'* && "$line" =~ $pattern ]] ||
+		die "No se pudo interpretar HOOKS de mkinitcpio"
+	read -ra hooks <<< "${BASH_REMATCH[1]}"
+	for hook in "${hooks[@]}"; do
+		case "$hook" in
+			systemd) has_systemd=yes ;;
+			udev) has_udev=yes ;;
+			filesystems) has_fs=yes ;;
+		esac
+	done
+	[[ "$has_fs" == yes && ( "$has_systemd" == yes || "$has_udev" == yes ) ]] ||
+		die "HOOKS de mkinitcpio incompletos"
+	for hook in "${hooks[@]}"; do
+		[[ "$hook" != resume ]] || continue
+		# systemd ya proporciona reanudacion. El hook resume es para udev.
+		if [[ "$hook" == filesystems && "$has_systemd" == no ]]; then
+			updated+=(resume)
+		fi
+		updated+=("$hook")
+	done
+	sed -i -E "s|^[[:blank:]]*HOOKS=\([^)]*\)|HOOKS=(${updated[*]})|" "$conf"
 }
 
 setup_grub() {
 	log "Configurando GRUB (theme yorha + desactivar 31_efi_bootnext)"
+	check_boot
 
 	if [[ -d "${OVERLAYS_DIR}/boot/grub/themes" ]]; then
 		mkdir -p /boot/grub/themes
@@ -465,22 +648,46 @@ setup_grub() {
 configure_swap_hibernate() {
 	log "Configurando swap e hibernacion"
 
+	check_swap
+	local fstype
+	fstype="$(findmnt -nro FSTYPE -T "$(dirname "$SWAP_FILE")")"
 	if [[ ! -f "$SWAP_FILE" ]]; then
-		fallocate -l "${SWAP_SIZE_GB}G" "$SWAP_FILE" || \
-			dd if=/dev/zero of="$SWAP_FILE" bs=1M count="$((SWAP_SIZE_GB * 1024))" status=progress
-		chmod 600 "$SWAP_FILE"
-		mkswap "$SWAP_FILE"
+		if [[ "$fstype" == btrfs ]]; then
+			btrfs filesystem mkswapfile --size "${SWAP_SIZE_GB}G" "$SWAP_FILE"
+			chmod 600 "$SWAP_FILE"
+		else
+			(umask 077; dd if=/dev/zero of="$SWAP_FILE" bs=1M count="$((SWAP_SIZE_GB * 1024))" conv=excl,fsync status=progress)
+			mkswap "$SWAP_FILE"
+		fi
+		check_swap
 	fi
 
-	swapon "$SWAP_FILE" || true
-	grep -qE '^/swapfile[[:space:]]' /etc/fstab || echo '/swapfile none swap defaults 0 0' >> /etc/fstab
+	if ! swapon --show=NAME --noheadings --raw | grep -Fx "$SWAP_FILE" >/dev/null; then
+		swapon "$SWAP_FILE" || die "No se pudo activar $SWAP_FILE"
+	fi
+	swapon --show=NAME --noheadings --raw | grep -Fx "$SWAP_FILE" >/dev/null ||
+		die "$SWAP_FILE no esta activo"
+	# Archinstall configura zram. Mantener su prioridad por encima del disco.
+	if ! swapon --show=NAME,PRIO --noheadings --raw |
+		awk -v file="$SWAP_FILE" '$1==file {disk=$2; d=1} $1=="/dev/zram0" {ram=$2; z=1} END {exit !(d && z && ram>disk)}'; then
+		warn "Comprueba que zram0 tenga prioridad mayor que el swap en disco (swapon --show)"
+	fi
+	if awk -v file="$SWAP_FILE" '$1==file {found=1} END {exit !found}' /etc/fstab; then
+		awk -v file="$SWAP_FILE" '
+			$1==file {count++; if ($3!="swap" || $4 ~ /(^|,)noauto(,|$)/) bad=1}
+			END {exit !(count==1 && !bad)}' /etc/fstab ||
+			die "Entrada de swap conflictiva en /etc/fstab"
+	else
+		printf '%s none swap defaults 0 0\n' "$SWAP_FILE" >> /etc/fstab
+	fi
+	systemctl daemon-reload
 
 	local resume_uuid resume_offset
 	resume_uuid="$(findmnt -no UUID -T "$SWAP_FILE")"
 	resume_offset="$(get_swap_offset)"
 
 	[[ -n "$resume_uuid" ]] || die "No se pudo calcular UUID de resume"
-	[[ -n "$resume_offset" ]] || die "No se pudo calcular resume_offset"
+	[[ "$resume_offset" =~ ^[1-9][0-9]*$ ]] || die "No se pudo calcular resume_offset"
 
 	if [[ ! -f /etc/default/grub ]]; then
 		touch /etc/default/grub
@@ -494,7 +701,7 @@ configure_swap_hibernate() {
 	current_cmdline="${current_cmdline#\'}"
 	current_cmdline="${current_cmdline%\'}"
 
-	cleaned_cmdline="$(printf '%s' "$current_cmdline" | sed -E 's/(^|[[:space:]])resume=UUID=[^[:space:]]+//g; s/(^|[[:space:]])resume_offset=[^[:space:]]+//g; s/[[:space:]]+/ /g; s/^ //; s/ $//')"
+	cleaned_cmdline="$(printf '%s' "$current_cmdline" | sed -E 's/(^|[[:space:]])resume=[^[:space:]]+//g; s/(^|[[:space:]])resume_offset=[^[:space:]]+//g; s/[[:space:]]+/ /g; s/^ //; s/ $//')"
 	if [[ -n "$cleaned_cmdline" ]]; then
 		new_cmdline="${cleaned_cmdline} resume=UUID=${resume_uuid} resume_offset=${resume_offset}"
 	else
@@ -507,12 +714,24 @@ configure_swap_hibernate() {
 		echo "GRUB_CMDLINE_LINUX_DEFAULT=\"${new_cmdline}\"" >> /etc/default/grub
 	fi
 
-	if [[ -f /etc/mkinitcpio.conf ]] && ! grep -qE '(^|[[:space:]])resume([[:space:]]|$)' /etc/mkinitcpio.conf; then
-		sed -i -E 's/^HOOKS=\((.*)filesystems(.*)\)/HOOKS=(\1resume filesystems\2)/' /etc/mkinitcpio.conf
-	fi
-
-	mkinitcpio -P || warn "mkinitcpio fallo"
-	grub-mkconfig -o /boot/grub/grub.cfg || warn "grub-mkconfig fallo"
+	configure_resume_hook
+	mkinitcpio -P || die "mkinitcpio fallo; revisa antes de reiniciar"
+	local kernel grub_cfg
+	grub_cfg="$(mktemp /boot/grub/grub.cfg.bootstrap.XXXXXXXX)"
+	grub-mkconfig -o "$grub_cfg" || die "grub-mkconfig fallo; se conserva grub.cfg anterior"
+	grub-script-check "$grub_cfg" || die "Nueva configuracion de GRUB invalida"
+	for kernel in linux-lts linux-cachyos linux-cachyos-hardened; do
+		[[ -s "/boot/vmlinuz-$kernel" && -s "/boot/initramfs-$kernel.img" ]] ||
+			die "Falta kernel o initramfs de $kernel"
+		awk -v kernel="/vmlinuz-$kernel" -v uuid="resume=UUID=$resume_uuid" -v offset="resume_offset=$resume_offset" '
+			$1 ~ /^linux(efi)?$/ && $2 ~ (kernel "$") {
+				u=o=0
+				for (i=3; i<=NF; i++) {if ($i==uuid) u=1; if ($i==offset) o=1}
+				if (u && o) ok=1
+			}
+			END {exit !ok}' "$grub_cfg" || die "Falta entrada de arranque con resume para $kernel"
+	done
+	mv -fT -- "$grub_cfg" /boot/grub/grub.cfg
 }
 
 setup_dns() {
@@ -535,8 +754,8 @@ setup_dns() {
 
 enable_services() {
 	log "Habilitando servicios base"
-	systemctl enable sddm >/dev/null 2>&1 || warn "No se pudo habilitar sddm"
-	systemctl enable bluetooth >/dev/null 2>&1 || true
+	systemctl enable sddm || die "No se pudo habilitar sddm"
+	systemctl enable bluetooth || warn "No se pudo habilitar bluetooth"
 
 	# UFW: 'systemctl enable ufw' NO aplica reglas por si solo; UFW guarda su
 	# estado (ENABLED=yes + politicas) via su propio comando. Por eso fijamos
@@ -546,18 +765,30 @@ enable_services() {
 		# Deny entrante, permite saliente: postura estandar de escritorio sin
 		# servicios expuestos (este equipo no corre sshd ni servidores).
 		# Conservar reglas locales. La VM usa SLIRP y túneles en loopback.
-		ufw default deny incoming >/dev/null 2>&1 || warn "ufw: no se pudo fijar deny incoming"
-		ufw default allow outgoing >/dev/null 2>&1 || warn "ufw: no se pudo fijar allow outgoing"
-		ufw --force enable >/dev/null 2>&1 || warn "ufw: no se pudo activar"
-		systemctl enable ufw >/dev/null 2>&1 || true
+		ufw default deny incoming || die "ufw: no se pudo fijar deny incoming"
+		ufw default allow outgoing || die "ufw: no se pudo fijar allow outgoing"
+		ufw --force enable || die "ufw: no se pudo activar"
+		systemctl enable --now ufw || die "No se pudo habilitar ufw"
 	else
-		warn "ufw no instalado; se omite configuracion de firewall"
+		die "ufw no instalado; falta el firewall"
 	fi
 
 	# NetworkManager-wait-online queda enabled por preset al instalar networkmanager
 	# y bloquea la critical-chain del arranque grafico: tras poner la contrasena en
 	# SDDM, la sesion queda en negro hasta que vence su timeout. Lo deshabilitamos.
 	systemctl disable NetworkManager-wait-online.service >/dev/null 2>&1 || true
+}
+
+verify_services() {
+	systemctl is-enabled --quiet sddm || die "SDDM no quedo habilitado"
+	if ! systemctl is-enabled --quiet ufw || ! systemctl is-active --quiet ufw; then
+		die "UFW no quedo habilitado y activo"
+	fi
+	local status
+	status="$(LC_ALL=C ufw status verbose)"
+	grep -Fxq 'Status: active' <<< "$status" || die "El firewall UFW no esta activo"
+	grep -q '^Default: deny (incoming), allow (outgoing)' <<< "$status" ||
+		die "Las politicas efectivas de UFW no coinciden con las configuradas"
 }
 
 setup_security_baseline() {
@@ -594,9 +825,10 @@ setup_security_baseline() {
 			cp -f --no-preserve=ownership "$ad_svc" /etc/systemd/system/aide-check.service
 			cp -f --no-preserve=ownership "$ad_timer" /etc/systemd/system/aide-check.timer
 			systemctl daemon-reload
-			systemctl enable --now aide-check.timer >/dev/null 2>&1 || warn "No se pudo habilitar aide-check.timer"
+			systemctl enable --now aide-check.timer || die "No se pudo habilitar aide-check.timer"
+			systemctl is-active --quiet aide-check.timer || die "aide-check.timer inactivo"
 		else
-			warn "Faltan units de aide-check en overlays; se omite el timer"
+			die "Faltan units de aide-check en overlays"
 		fi
 
 		# Si el paquete de Arch dejo su propio aidecheck.* habilitado, lo
@@ -605,7 +837,7 @@ setup_security_baseline() {
 			systemctl disable --now aidecheck.timer aidecheck.service >/dev/null 2>&1 || true
 		fi
 	else
-		warn "aide no instalado; se omite baseline de integridad"
+		die "aide no instalado; falta la comprobacion de integridad"
 	fi
 
 	# --- clamav ---
@@ -808,40 +1040,45 @@ init_aide_before_aur() {
 	command -v aide >/dev/null || die "Falta AIDE antes de instalar el AUR"
 	log "AIDE: creando la primera referencia antes del AUR"
 	bash "$OVERLAYS_DIR/bin/aide-init"
+	[[ -s "$db" ]] || die "AIDE no genero la referencia inicial"
 }
 
 main() {
-	require_root
-	require_files
-	require_target_user
-	disable_old_aide_hook
-	setup_git_global
-    setup_oh_my_bash
-	setup_cachyos_repo
-	install_cachyos_kernels
-	setup_blackarch_repo
-	setup_nipe
-	install_official_packages
-	init_aide_before_aur
-	install_aur_packages
-	apply_overlays
-	setup_quickshell
-	setup_sddm_sync
-	setup_nvim_tmux
-	setup_security_baseline
-	setup_dns
-	setup_grub
-	configure_swap_hibernate
-	enable_services
-	setup_sysctl_hardening
-	setup_firejail
-	setup_apparmor
-	setup_docker_vm
-
-	setup_ssh_key
- 
-	log "Bootstrap completo para ${TARGET_USER} (${TARGET_HOME})"
-	log "Reinicia para validar SDDM, GRUB theme y hibernacion"
+	trap 'finish "$?"' EXIT
+	trap 'printf "[x] Error en %s, linea %s\n" "$STEP" "$LINENO" >&2' ERR
+	run_step require_root
+	run_step require_files
+	run_step require_target_user
+	run_step check_boot
+	run_step check_swap
+	run_step disable_old_aide_hook
+	run_step install_repo_prerequisites
+	run_step setup_git_global
+	run_step setup_oh_my_bash
+	run_step setup_cachyos_repo
+	run_step setup_blackarch_repo
+	run_step install_cachyos_kernels
+	run_step setup_nipe
+	run_step install_official_packages
+	run_step init_aide_before_aur
+	run_step install_aur_packages
+	run_step verify_desktop
+	run_step apply_overlays
+	run_step setup_quickshell
+	run_step setup_sddm_sync
+	run_step setup_nvim_tmux
+	run_step setup_security_baseline
+	run_step setup_dns
+	run_step setup_grub
+	run_step configure_swap_hibernate
+	run_step enable_services
+	run_step setup_sysctl_hardening
+	run_step setup_firejail
+	run_step setup_apparmor
+	run_step setup_docker_vm
+	run_step setup_ssh_key
+	run_step verify_services
+	STEP="acciones manuales"
 
 	log "Tras docker-vm start: http://localhost:9000 (crea el administrador en el primer acceso)"
 
