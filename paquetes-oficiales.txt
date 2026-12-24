@@ -192,7 +192,6 @@ virtiofsd
 vkd3d
 vulkan-nouveau
 vulkan-radeon
-weston
 wget
 wireless_tools
 wireplumber
@@ -205,6 +204,8 @@ xdg-utils
 xf86-video-amdgpu
 xf86-video-ati
 xf86-video-nouveau
+xorg-server
+xorg-xauth
 xorg-xhost
 xorg-xinit
 zenity

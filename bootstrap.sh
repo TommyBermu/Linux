@@ -13,7 +13,7 @@ SWAP_FILE="${SWAP_FILE:-/swapfile}"
 STEP="requisitos"
 CHECK_ONLY=no
 WARNINGS=()
-REQUIRED_OFFICIAL_PACKAGES=(aide apparmor git grub libnotify mkinitcpio hyprland sddm weston networkmanager iwd zram-generator ufw openssh)
+REQUIRED_OFFICIAL_PACKAGES=(aide apparmor git grub libnotify mkinitcpio hyprland sddm xorg-server xorg-xauth networkmanager iwd zram-generator ufw openssh)
 REQUIRED_AUR_PACKAGES=(quickshell-git caelestia-shell caelestia-cli caelestia-sddm-locklike-git)
 
 log() {
@@ -1022,6 +1022,11 @@ setup_docker_vm() {
 		warn "Docker local ya configurado. No se detienen contenedores existentes."
 	fi
 	sudo -H -u "$TARGET_USER" mkdir -p -- "$TARGET_HOME/Projects"
+	getent group libvirt >/dev/null || groupadd -r libvirt
+	getent group input >/dev/null || groupadd -r input
+	usermod -aG libvirt,input "$TARGET_USER" || die "No se pudieron configurar los grupos libvirt e input"
+	# La conexión de sistema de virt-manager se activa mediante el socket de libvirt.
+	systemctl enable --now libvirtd.socket || die "No se pudo habilitar el socket de libvirt"
 	log "Docker VM: ejecutar docker-vm start como $TARGET_USER tras iniciar sesión"
 }
 
