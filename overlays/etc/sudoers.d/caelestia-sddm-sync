@@ -7,4 +7,4 @@
 # Alcance minimo a proposito (solo este binario, propiedad de root). NO ampliar
 # a sudo mas abierto. El usuario (__TARGET_USER__) lo sustituye bootstrap.sh al
 # desplegar este archivo, porque el nombre de usuario no se hardcodea.
-__TARGET_USER__ ALL=(root) NOPASSWD: /usr/share/sddm/themes/caelestia/scripts/sync.sh
+__TARGET_USER__ ALL=(root) NOPASSWD: /usr/share/sddm/themes/caelestia/scripts/sync.sh --posthook

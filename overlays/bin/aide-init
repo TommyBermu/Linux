@@ -9,23 +9,30 @@ DB=/var/lib/aide/aide.db.gz
 NEW=/var/lib/aide/aide.db.new.gz
 LOG=/var/log/aide/aide-init.log
 
-mkdir -p "$(dirname "$DB")" "$(dirname "$LOG")"
+install -d -m 0700 /var/lib/aide /var/log/aide
+exec 9>/var/lib/aide/.scan.lock
+flock -n 9 || { echo "AIDE está ejecutando otra operación." >&2; exit 1; }
+[[ ! -e /var/lib/pacman/db.lck ]] || { echo "Espera a que termine pacman." >&2; exit 1; }
 
 ts="$(date '+%Y-%m-%d %H:%M:%S')"
 echo "===== aide --init ${ts} =====" >"$LOG"
 
 # --init genera la nueva DB en aide.db.new.gz (ruta definida en /etc/aide.conf).
-if ! aide --init >>"$LOG" 2>&1; then
+rm -f -- "$NEW"
+if ! aide --config /etc/aide.conf --init >>"$LOG" 2>&1; then
 	echo "aide-init: fallo la generacion del baseline (ver $LOG)" >&2
 	exit 1
 fi
 
-if [[ ! -s "$NEW" ]]; then
+if [[ ! -s "$NEW" ]] || ! gzip -t "$NEW"; then
 	echo "aide-init: AIDE no genero $NEW (ver $LOG)" >&2
 	exit 1
 fi
 
 # Promueve la nueva DB a la activa.
-mv -f "$NEW" "$DB"
+if [[ -s "$DB" ]]; then
+	cp --reflink=auto -- "$DB" "$DB.previous"
+fi
+mv -fT "$NEW" "$DB"
 echo "aide-init: baseline actualizado en $DB" >>"$LOG"
 exit 0

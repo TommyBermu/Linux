@@ -11,8 +11,9 @@ TARGET_HOME=""
 SWAP_SIZE_GB="${SWAP_SIZE_GB:-16}"
 SWAP_FILE="${SWAP_FILE:-/swapfile}"
 STEP="requisitos"
+CHECK_ONLY=no
 WARNINGS=()
-REQUIRED_OFFICIAL_PACKAGES=(aide git grub mkinitcpio hyprland sddm networkmanager iwd zram-generator ufw openssh)
+REQUIRED_OFFICIAL_PACKAGES=(aide apparmor git grub libnotify mkinitcpio hyprland sddm weston networkmanager iwd zram-generator ufw openssh)
 REQUIRED_AUR_PACKAGES=(quickshell-git caelestia-shell caelestia-cli caelestia-sddm-locklike-git)
 
 log() {
@@ -39,6 +40,8 @@ finish() {
 	trap - EXIT
 	if (( rc != 0 )); then
 		printf '[x] Bootstrap incompleto en %s (codigo %s). Corrige el fallo antes de continuar.\n' "$STEP" "$rc" >&2
+	elif [[ "$CHECK_ONLY" == yes ]]; then
+		log "Comprobaciones previas completas. No se ejecuto la instalacion."
 	elif (( ${#WARNINGS[@]} )); then
 		log "Bootstrap finalizado con ${#WARNINGS[@]} aviso(s). Revisalos antes de reiniciar."
 	else
@@ -58,11 +61,42 @@ require_root() {
 }
 
 require_files() {
-	[[ -d "$OVERLAYS_DIR" ]] || die "No existe overlays en ${OVERLAYS_DIR}"
-	[[ -f "$OFFICIAL_LIST" ]] || die "No existe ${OFFICIAL_LIST}"
-	[[ -f "$AUR_LIST" ]] || die "No existe ${AUR_LIST}; falta la lista del escritorio"
-	[[ -f "$REPO_DIR/clst.sh" && -f "$OVERLAYS_DIR/etc/sddm/sddm.conf" ]] ||
-		die "Faltan archivos de instalacion del escritorio"
+	local file pkg
+	for file in "$OFFICIAL_LIST" "$AUR_LIST" "$REPO_DIR"/{clst,post-bootstrap}.sh \
+		"$OVERLAYS_DIR"/bin/{aide-init,aide-check-run,clamav-scan-run,apparmor-notify-run,security-notify,docker-vm,flash-iso} \
+		"$OVERLAYS_DIR"/etc/{aide.conf,resolv.conf,NetworkManager/conf.d/dns.conf,quickshell/Content.qml,quickshell/bongocat.gif,sddm/sddm.conf,sudoers.d/caelestia-sddm-sync,sysctl.d/99-hardening.conf,pacman.d/hooks/block-noctalia-qs.hook} \
+		"$OVERLAYS_DIR"/etc/systemd/system/{aide-check,clamav-scan,lynis-audit,security-notify}.{service,timer} \
+		"$OVERLAYS_DIR"/etc/systemd/system/apparmor-notify.service \
+		"$OVERLAYS_DIR"/boot/grub/themes/yorha/theme.txt \
+		"$OVERLAYS_DIR"/home/.config/{oh-my-bash/lambda.theme.sh,hypr/hyprland.lua,caelestia/shell.json,caelestia/cli.json,systemd/user/docker-vm-monitor.service}; do
+		[[ -f "$file" && -s "$file" && ! -L "$file" ]] || die "Falta un archivo requerido o es inválido: $file"
+	done
+	for file in "$REPO_DIR"/{clst,post-bootstrap}.sh "$OVERLAYS_DIR"/bin/*; do
+		[[ -f "$file" && ! -L "$file" ]] || die "Archivo de instalación inválido: $file"
+		if [[ "$(head -n 1 "$file")" == '#!'*bash* ]]; then
+			bash -n "$file" || die "Sintaxis Bash inválida: $file"
+		fi
+	done
+	for pkg in "${REQUIRED_OFFICIAL_PACKAGES[@]}"; do
+		grep -Fxq -- "$pkg" "$OFFICIAL_LIST" || die "Falta $pkg en paquetes-oficiales.txt"
+	done
+	for pkg in "${REQUIRED_AUR_PACKAGES[@]}"; do
+		grep -Fxq -- "$pkg" "$AUR_LIST" || die "Falta $pkg en paquetes-aur.txt"
+	done
+}
+
+require_system() {
+	local cmd
+	for cmd in pacman pacman-conf sudo systemctl visudo grub-script-check mkinitcpio \
+		findmnt mountpoint swapon mkswap blkid filefrag getconf getent realpath stat \
+		install tar awk sed grep head sha256sum gzip df; do
+		command -v "$cmd" >/dev/null || die "Falta el comando requerido: $cmd"
+	done
+	[[ -d /run/systemd/system ]] || die "Ejecuta sobre Arch arrancado con systemd."
+	[[ ! -e /var/lib/pacman/db.lck && ! -L /var/lib/pacman/db.lck ]] ||
+		die "Pacman tiene un bloqueo activo; revisalo antes de continuar."
+	[[ -s /etc/pacman.conf && -s /etc/fstab && -s /etc/mkinitcpio.conf ]] ||
+		die "Falta la configuracion inicial de pacman, fstab o mkinitcpio."
 }
 
 require_target_user() {
@@ -76,40 +110,6 @@ require_target_user() {
 		-d "$TARGET_HOME" && "$(realpath -e "$TARGET_HOME")" == "$TARGET_HOME" &&
 		"$(stat -c %u "$TARGET_HOME")" == "$(id -u "$TARGET_USER")" ]] ||
 		die "HOME invalido para ${TARGET_USER}: ${TARGET_HOME}"
-}
-
-setup_ssh_key() {
-	local ssh_dir="${TARGET_HOME}/.ssh"
-	local key_file="${ssh_dir}/id_ed25519"
-
-	log "Configurando clave SSH para ${TARGET_USER}"
-	pacman -S --noconfirm --needed openssh || true
-
-	sudo -H -u "${TARGET_USER}" mkdir -p "${ssh_dir}"
-	sudo -H -u "${TARGET_USER}" chmod 700 "${ssh_dir}"
-
-	if [[ ! -f "${key_file}" ]]; then
-		local host
-		host="$(cat /etc/hostname 2>/dev/null)"
-		[[ -z "$host" ]] && host="$(hostname 2>/dev/null || uname -n)"
-		# Se crea SIN passphrase (-N "") a proposito: el bootstrap es desatendido
-		# y pedir passphrase aqui lo bloquearia (ademas ssh-keygen no siempre
-		# hereda stdin a traves de 'sudo -u'). La passphrase se añade despues a
-		# mano con 'ssh-keygen -p' (ver ACCIONES MANUALES PENDIENTES al final).
-		sudo -u "${TARGET_USER}" ssh-keygen -t ed25519 -C "${TARGET_USER}@${host}" -f "${key_file}" -N ""
-	else
-		log "Ya existe ${key_file}; se reutiliza"
-	fi
-
-	if ! sudo -u "${TARGET_USER}" grep -q '^github\.com ' "${ssh_dir}/known_hosts" 2>/dev/null; then
-		sudo -u "${TARGET_USER}" bash -c "ssh-keyscan -t ed25519 github.com >> '${ssh_dir}/known_hosts' 2>/dev/null" || true
-	fi
-
-	sudo -H -u "${TARGET_USER}" chmod 600 "${key_file}"
-	sudo -H -u "${TARGET_USER}" chmod 644 "${key_file}.pub"
-	if [[ -f "${ssh_dir}/known_hosts" ]]; then
-		sudo -H -u "${TARGET_USER}" chmod 644 "${ssh_dir}/known_hosts"
-	fi
 }
 
 setup_git_global() {
@@ -399,21 +399,26 @@ ensure_paru() {
 install_quickshell_first() {
 	log "Instalando aur/quickshell-git antes que caelestia-shell (evita noctalia-qs)"
 
-	# Si por un bootstrap previo quedo noctalia-qs ocupando el provides, lo quitamos
-	# para que no bloquee la instalacion de quickshell-git.
+	local -a args=(-S --needed --sudoloop --aur quickshell-git)
+	# Si existe un proveedor conflictivo, dejar que el gestor proponga el
+	# reemplazo y compruebe las dependencias antes de retirar noctalia-qs.
 	if pacman -Qq noctalia-qs >/dev/null 2>&1; then
-		warn "noctalia-qs presente; se elimina (-Rdd) para liberar el provides quickshell-git"
-		pacman -Rdd --noconfirm noctalia-qs || die "No se pudo eliminar noctalia-qs"
+		[[ -t 0 ]] || die "noctalia-qs instalado; ejecuta paru -S --aur --needed quickshell-git en una terminal"
+		log "Revisa y confirma el reemplazo de noctalia-qs cuando paru lo solicite"
+	else
+		args+=(--noconfirm)
 	fi
 
-	# --aur fuerza a paru a tomar el paquete del AUR y no un proveedor del repo.
-	if ! sudo -u "$TARGET_USER" bash -lc '
-		set -euo pipefail
-		paru -S --noconfirm --needed --sudoloop --aur quickshell-git
-	'; then
+	if ! sudo -H -u "$TARGET_USER" paru "${args[@]}"; then
 		die "Fallo instalando aur/quickshell-git"
 	fi
 	verify_required_packages quickshell-git
+}
+
+install_noctalia_guard() {
+	install -DT -o root -g root -m 0644 \
+		"$OVERLAYS_DIR/etc/pacman.d/hooks/block-noctalia-qs.hook" \
+		/etc/pacman.d/hooks/block-noctalia-qs.hook
 }
 
 install_aur_packages() {
@@ -434,6 +439,7 @@ install_aur_packages() {
 	# todo el batch ante el primer error).
 	local pkg
 	for pkg in "${aur_pkgs[@]}"; do
+		[[ "$pkg" != quickshell-git ]] || continue
 		if ! sudo -u "$TARGET_USER" AUR_PKG="$pkg" bash -lc '
 			set -euo pipefail
 			paru -S --noconfirm --needed --sudoloop "$AUR_PKG"
@@ -470,33 +476,12 @@ apply_overlays() {
 		# estandar ~/.config/hypr en lugar de dentro de Caelestia).
 		(
 			cd "${OVERLAYS_DIR}/home"
-			tar -cf - .
+			tar --exclude='./.local/share/applications/net.code-industry.masterpdfeditor5.desktop' -cf - .
 		) | (
 			sudo -H -u "${TARGET_USER}" tar -xf - -C "$home_dst" \
 				--no-same-owner --no-same-permissions --no-overwrite-dir
 		)
 	fi
-
-	log "Enlazando Documents y Pictures a OneDrive"
-	# Documents y Pictures son symlinks a las carpetas sincronizadas por OneDrive
-	# (mismo layout que ya se usa a mano). OJO: OneDrive se autentica y sincroniza
-	# aparte (post-bootstrap), asi que ~/OneDrive puede no existir todavia en un
-	# sistema recien instalado; el symlink se crea igual y quedara valido cuando
-	# OneDrive baje las carpetas. Se usan rutas relativas (OneDrive/...) para que
-	# el enlace no dependa de la ruta absoluta del home.
-	local link
-	for link in Documents Pictures; do
-		# Si ya existe algo en esa ruta (carpeta real o symlink viejo), lo
-		# reemplazamos solo si es un symlink; una carpeta real con datos NO se
-		# toca para no borrar archivos del usuario.
-		if [[ -L "${home_dst}/${link}" ]]; then
-			sudo -H -u "${TARGET_USER}" rm -f "${home_dst}/${link}"
-		elif [[ -e "${home_dst}/${link}" ]]; then
-			warn "${home_dst}/${link} existe y no es symlink; se deja intacto (revisar a mano)"
-			continue
-		fi
-		sudo -u "${TARGET_USER}" ln -s "OneDrive/${link}" "${home_dst}/${link}"
-	done
 
 	log "Aplicando overlays de SDDM"
 	if [[ -f "${OVERLAYS_DIR}/etc/sddm/sddm.conf" ]]; then
@@ -645,6 +630,46 @@ setup_grub() {
 	fi
 }
 
+configure_apparmor_lsm() {
+	local conf=/etc/default/grub key=GRUB_CMDLINE_LINUX_DEFAULT line list
+	if grep -Eq '^GRUB_CMDLINE_LINUX(_DEFAULT)?=.*apparmor=0' "$conf"; then
+		die "GRUB desactiva AppArmor con apparmor=0; revisa $conf"
+	fi
+	# Conservar la ubicacion de un lsm= existente.
+	if grep -Eq '^GRUB_CMDLINE_LINUX=.*lsm=' "$conf"; then
+		if grep -Eq '^GRUB_CMDLINE_LINUX_DEFAULT=.*lsm=' "$conf"; then
+			die "Hay dos listas lsm= en GRUB; deja una sola antes de continuar"
+		fi
+		key=GRUB_CMDLINE_LINUX
+	fi
+	line=$(sed -n "s/^${key}=//p" "$conf")
+	line=${line#\"}; line=${line%\"}
+	line=${line#\'}; line=${line%\'}
+	list=$(grep -oE '(^|[[:blank:]])lsm=[a-zA-Z0-9_,]+' <<< "$line" | sed 's/.*lsm=//' || true)
+	if [[ -z $list ]]; then list=$(cat /sys/kernel/security/lsm); fi
+	[[ $list =~ ^[a-zA-Z0-9_]+(,[a-zA-Z0-9_]+)*$ ]] || die "No se pudo interpretar la lista LSM"
+	if [[ ",$list," == *,apparmor,* && " $line " == *" lsm=$list "* ]]; then return; fi
+	if [[ ",$list," =~ ,(selinux|smack|tomoyo), && ",$list," != *,apparmor,* ]]; then
+		die "Ya hay otro LSM principal. Revisa su configuración antes de activar AppArmor."
+	fi
+	list=$(sed -E 's/(^|,)capability(,|$)/\1/; s/,$//' <<< "$list")
+	if [[ ",$list," != *,apparmor,* ]]; then
+		if [[ ",$list," == *,bpf,* ]]; then
+			list=$(sed -E 's/(^|,)bpf(,|$)/\1apparmor,bpf\2/' <<< "$list")
+		else
+			list="${list:+$list,}apparmor"
+		fi
+	fi
+	line=$(sed -E 's/(^|[[:blank:]])lsm=[^[:blank:]]+//g' <<< "$line")
+	if grep -q "^${key}=" "$conf"; then
+		local replacement="${line}${line:+ }lsm=${list}"
+		replacement=$(sed 's/[\\&|]/\\&/g' <<< "$replacement")
+		sed -i -E "s|^${key}=.*$|${key}=\"$replacement\"|" "$conf"
+	else
+		printf '%s="lsm=%s"\n' "$key" "$list" >> "$conf"
+	fi
+}
+
 configure_swap_hibernate() {
 	log "Configurando swap e hibernacion"
 
@@ -715,6 +740,7 @@ configure_swap_hibernate() {
 	fi
 
 	configure_resume_hook
+	configure_apparmor_lsm
 	mkinitcpio -P || die "mkinitcpio fallo; revisa antes de reiniciar"
 	local kernel grub_cfg
 	grub_cfg="$(mktemp /boot/grub/grub.cfg.bootstrap.XXXXXXXX)"
@@ -725,11 +751,15 @@ configure_swap_hibernate() {
 			die "Falta kernel o initramfs de $kernel"
 		awk -v kernel="/vmlinuz-$kernel" -v uuid="resume=UUID=$resume_uuid" -v offset="resume_offset=$resume_offset" '
 			$1 ~ /^linux(efi)?$/ && $2 ~ (kernel "$") {
-				u=o=0
-				for (i=3; i<=NF; i++) {if ($i==uuid) u=1; if ($i==offset) o=1}
-				if (u && o) ok=1
+				u=o=aa=0
+				for (i=3; i<=NF; i++) {
+					if ($i==uuid) u=1
+					if ($i==offset) o=1
+					if ($i ~ /^lsm=/ && ("," substr($i,5) ",") ~ /,apparmor,/) aa=1
+				}
+				if (u && o && aa) ok=1
 			}
-			END {exit !ok}' "$grub_cfg" || die "Falta entrada de arranque con resume para $kernel"
+			END {exit !ok}' "$grub_cfg" || die "Falta entrada con resume y AppArmor para $kernel"
 	done
 	mv -fT -- "$grub_cfg" /boot/grub/grub.cfg
 }
@@ -793,6 +823,10 @@ verify_services() {
 
 setup_security_baseline() {
 	log "Generando baselines de seguridad (aide + clamav + lynis)"
+	(umask 022; printf '%s\n' "$TARGET_USER" > /etc/bootstrap-scan-user)
+	install -m 0644 "$OVERLAYS_DIR"/etc/systemd/system/security-notify.{service,timer} /etc/systemd/system/
+	systemctl daemon-reload
+	systemctl enable --now security-notify.timer
 
 	# Las units y scripts de escaneo asumen /usr/local/bin/security-notify y los
 	# *-run ya desplegados; eso lo hace apply_overlays (corre antes que esta
@@ -842,6 +876,7 @@ setup_security_baseline() {
 
 	# --- clamav ---
 	if command -v freshclam >/dev/null 2>&1; then
+		sudo -H -u "$TARGET_USER" mkdir -p -- "$TARGET_HOME/Downloads"
 		log "clamav: descargando firmas iniciales (freshclam)"
 		# El servicio freshclam toma un lock; detenerlo para la descarga manual.
 		systemctl stop clamav-freshclam.service >/dev/null 2>&1 || true
@@ -899,7 +934,7 @@ setup_sddm_sync() {
 	# --- Posthook: sync automatico en cada cambio de wallpaper/esquema --------
 	# El cli.json (overlay de HOME) ya define el postHook que corre
 	# 'sudo sync.sh --posthook'. Para que no se cuelgue pidiendo contrasena,
-	# instalamos un sudoers drop-in acotado SOLO a ese binario. El archivo del
+	# instalamos un sudoers drop-in acotado al binario con --posthook. El archivo del
 	# overlay trae __TARGET_USER__ como placeholder; aqui lo sustituimos por el
 	# usuario real y validamos con 'visudo -c' ANTES de colocarlo (un sudoers
 	# roto puede inutilizar sudo en todo el sistema).
@@ -911,7 +946,7 @@ setup_sddm_sync() {
 		sed "s/__TARGET_USER__/${TARGET_USER}/g" "$sudoers_src" > "$tmp_sudoers"
 		if visudo -cf "$tmp_sudoers" >/dev/null 2>&1; then
 			install -o root -g root -m 0440 "$tmp_sudoers" "$sudoers_dst"
-			log "sudoers de posthook SDDM instalado (NOPASSWD solo para sync.sh)"
+			log "sudoers de SDDM instalado para sync.sh --posthook"
 		else
 			warn "El sudoers de caelestia-sddm no valido (visudo -c); NO se instala"
 		fi
@@ -947,66 +982,37 @@ setup_sysctl_hardening() {
 }
 
 setup_firejail() {
-	log "Configurando firejail para masterpdfeditor"
-
-	if ! command -v firejail >/dev/null 2>&1; then
-		warn "firejail no instalado; se omite sandboxing"
-		return 0
+	log "Configurando Firejail para Master PDF Editor"
+	if [[ ! -x /opt/master-pdf-editor-5/masterpdfeditor5 ||
+		! -f /etc/firejail/masterpdfeditor5.profile ]] || ! command -v firejail >/dev/null; then
+		warn "Falta Master PDF Editor, Firejail o su perfil; se omite el lanzador"
+		return
 	fi
-
-	# Solo sandboxeamos masterpdfeditor: es la unica app de riesgo que abre
-	# archivos externos (PDFs) y NO trae sandbox propio. Navegadores (Brave,
-	# Tor) y apps Electron (zapzap) ya traen su propio sandbox de Chromium y
-	# meterlos en firejail estorba mas que ayuda (choque de zygote en Wayland).
-	if [[ ! -f /etc/firejail/masterpdfeditor5.profile ]]; then
-		warn "No existe perfil firejail masterpdfeditor5; se omite"
-		return 0
+	if ! sudo -H -u "$TARGET_USER" firejail --quiet --profile=masterpdfeditor5 /usr/bin/true; then
+		warn "No se pudo usar el perfil Firejail de Master PDF; se omite su lanzador"
+		return
 	fi
-
-	# El .desktop con el Exec envuelto en firejail se despliega como overlay de
-	# HOME (en apply_overlays). Aqui solo refrescamos la base de datos de
-	# aplicaciones para que el cambio tome efecto sin reiniciar la sesion.
-	local apps_dir="${TARGET_HOME}/.local/share/applications"
-	if [[ -f "${apps_dir}/net.code-industry.masterpdfeditor5.desktop" ]]; then
-		sudo -u "${TARGET_USER}" update-desktop-database "${apps_dir}" >/dev/null 2>&1 || true
-		log "firejail: masterpdfeditor queda confinado al abrirse (menu y PDFs)"
-	else
-		warn "No se encontro el .desktop de masterpdfeditor en overlays de HOME"
-	fi
+	local rel=.local/share/applications/net.code-industry.masterpdfeditor5.desktop
+	sudo -H -u "$TARGET_USER" install -DT -m 0644 "$OVERLAYS_DIR/home/$rel" "$TARGET_HOME/$rel"
+	log "Master PDF usara Firejail al abrirse desde su lanzador"
 }
 
 setup_apparmor() {
-	log "Configurando AppArmor + notificador de denegaciones reales"
-
-	if ! command -v apparmor_parser >/dev/null 2>&1; then
-		warn "apparmor no instalado; se omite confinamiento"
-		return 0
-	fi
-
-	# AppArmor necesita estar en la linea de kernel como LSM. setup_grub arma
-	# GRUB_CMDLINE_LINUX_DEFAULT; aqui solo garantizamos que 'apparmor' este en
-	# la lista lsm= de /etc/default/grub. Si falta, lo agregamos y avisamos que
-	# toca regenerar grub (setup_grub corre despues en main y lo hara).
-	local grub_def=/etc/default/grub
-	if [[ -f "$grub_def" ]] && ! grep -q 'lsm=[^"]*apparmor' "$grub_def"; then
-		warn "AppArmor no esta en lsm= de GRUB; agregalo a GRUB_CMDLINE_LINUX_DEFAULT (lsm=...,apparmor,bpf) y regenera grub"
-	fi
-
-	# Habilita el servicio que carga los perfiles en cada arranque.
-	systemctl enable --now apparmor.service >/dev/null 2>&1 || warn "No se pudo habilitar apparmor.service"
-
-	# Notificador acotado: avisa SOLO de denegaciones reales (DENIED en enforce),
-	# no del ruido de perfiles en complain. Reemplaza al viejo
-	# 'aa-notify -f /var/log/audit/audit.log' que spameaba con cada operacion de
-	# git. El script vive en /usr/local/bin (desplegado por apply_overlays).
-	local aa_svc="${OVERLAYS_DIR}/etc/systemd/system/apparmor-notify.service"
-	if [[ -f "$aa_svc" && -x /usr/local/bin/apparmor-notify-run ]]; then
-		cp -f --no-preserve=ownership "$aa_svc" /etc/systemd/system/apparmor-notify.service
-		systemctl daemon-reload
-		systemctl enable --now apparmor-notify.service >/dev/null 2>&1 || warn "No se pudo habilitar apparmor-notify.service"
-		log "apparmor: notificador de denegaciones activo (solo DENIED, con throttle)"
+	log "Configurando AppArmor y el notificador"
+	apparmor_parser -Q -K /etc/apparmor.d || die "Hay perfiles AppArmor invalidos"
+	install -m 0644 "$OVERLAYS_DIR/etc/systemd/system/apparmor-notify.service" /etc/systemd/system/
+	systemctl daemon-reload
+	systemctl enable apparmor.service apparmor-notify.service
+	if aa-status --enabled; then
+		systemctl reload-or-restart apparmor.service
+		local profiles processes
+		profiles=$(aa-status --show=profiles --filter.mode=enforce --count)
+		processes=$(aa-status --show=processes --filter.mode=enforce --count)
+		(( profiles > 0 )) || die "AppArmor no cargo perfiles en enforce"
+		log "AppArmor en enforce. Perfiles: $profiles. Procesos: $processes"
+		systemctl restart apparmor-notify.service
 	else
-		warn "Falta apparmor-notify.service en overlays o el script en /usr/local/bin; se omite notificador"
+		log "AppArmor habilitado para el siguiente arranque. Comprueba sudo aa-status al reiniciar."
 	fi
 }
 
@@ -1026,18 +1032,24 @@ disable_old_aide_hook() {
 	if [[ "$(sha256sum < "$hook")" == "671eeced671f07833e88a986905bbb0fbcfe23a9add6cac9f881b21eccf9a860  -" ]]; then
 		mv --backup=numbered "$hook" "$hook.disabled"
 	else
-		warn "Hook de AIDE personalizado en $hook. Revisa si regenera la base."
+		die "Hook de AIDE personalizado en $hook. Revisalo antes de instalar paquetes."
 	fi
 }
 
 init_aide_before_aur() {
 	local db=/var/lib/aide/aide.db.gz
 	if [[ -e "$db" ]]; then
-		[[ -s "$db" ]] || die "Base de AIDE vacia. Revisala antes de continuar."
+		[[ -s "$db" && ! -L "$db" ]] || die "Base de AIDE invalida. Recupera la copia de confianza."
+		gzip -t "$db" || die "Base de AIDE ilegible"
+		aide --config /etc/aide.conf --list >/dev/null || die "No se pudo leer la base AIDE"
 		log "AIDE: conservando la base existente"
 		return
 	fi
 	command -v aide >/dev/null || die "Falta AIDE antes de instalar el AUR"
+	[[ ! -e "$db.previous" ]] || die "Falta la referencia activa de AIDE; recupera una copia de confianza"
+	local conf="$OVERLAYS_DIR/etc/aide.conf"
+	aide --config "$conf" --config-check
+	install -T -o root -g root -m 0600 "$conf" /etc/aide.conf
 	log "AIDE: creando la primera referencia antes del AUR"
 	bash "$OVERLAYS_DIR/bin/aide-init"
 	[[ -s "$db" ]] || die "AIDE no genero la referencia inicial"
@@ -1046,11 +1058,20 @@ init_aide_before_aur() {
 main() {
 	trap 'finish "$?"' EXIT
 	trap 'printf "[x] Error en %s, linea %s\n" "$STEP" "$LINENO" >&2' ERR
+	case "$#:${1:-}" in
+		0:) ;;
+		1:--check) CHECK_ONLY=yes ;;
+		*) die "Uso: sudo bash bootstrap.sh [--check]" ;;
+	esac
 	run_step require_root
+	run_step require_system
 	run_step require_files
 	run_step require_target_user
 	run_step check_boot
 	run_step check_swap
+	sudo -H -u "$TARGET_USER" test -w "$TARGET_HOME" || die "El usuario no puede escribir en su HOME."
+	sudo -H -u "$TARGET_USER" test -r "$REPO_DIR/bootstrap.sh" || die "El usuario no puede leer el repositorio."
+	if [[ "$CHECK_ONLY" == yes ]]; then return 0; fi
 	run_step disable_old_aide_hook
 	run_step install_repo_prerequisites
 	run_step setup_git_global
@@ -1060,6 +1081,7 @@ main() {
 	run_step install_cachyos_kernels
 	run_step setup_nipe
 	run_step install_official_packages
+	run_step install_noctalia_guard
 	run_step init_aide_before_aur
 	run_step install_aur_packages
 	run_step verify_desktop
@@ -1076,7 +1098,6 @@ main() {
 	run_step setup_firejail
 	run_step setup_apparmor
 	run_step setup_docker_vm
-	run_step setup_ssh_key
 	run_step verify_services
 	STEP="acciones manuales"
 
@@ -1087,18 +1108,9 @@ main() {
 	printf '  ACCIONES MANUALES PENDIENTES\n'
 	printf '========================================================================\n'
 	printf '\n'
-	printf '  [1] Agrega esta clave SSH publica en https://github.com/settings/keys:\n'
+	printf '  [1] Ejecuta bash post-bootstrap.sh como tu usuario para preparar SSH y OneDrive.\n'
 	printf '\n'
-	cat "${TARGET_HOME}/.ssh/id_ed25519.pub"
-	printf '\n'
-	printf '  [2] Pon una passphrase a tu clave SSH (se creo sin ella para no\n'
-	printf '      bloquear el bootstrap). Te pedira la actual (vacia: pulsa Enter)\n'
-	printf '      y luego la nueva. El keyring (gnome-keyring) la recordara tras\n'
-	printf '      el primer uso:\n'
-	printf '\n'
-	printf '          ssh-keygen -p -f ~/.ssh/id_ed25519\n'
-	printf '\n'
-	printf '  [3] Instala el driver de huella manualmente (colisiona con libfprint\n'
+	printf '  [2] Instala el driver de huella manualmente (colisiona con libfprint\n'
 	printf '      y hay que confirmar el reemplazo a mano):\n'
 	printf '\n'
 	printf '          paru -S libfprint-2-tod1-elan\n'

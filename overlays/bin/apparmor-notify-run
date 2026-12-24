@@ -11,7 +11,14 @@
 # Lo dispara apparmor-notify.service (journald -> este script). Lee las lineas
 # nuevas del journal del kernel desde el ultimo arranque y notifica, con un
 # limite de frecuencia para que un bucle de denegaciones no spamee.
-set -uo pipefail
+set -euo pipefail
+umask 077
+
+profiles=$(aa-status --show=profiles --filter.mode=enforce --count)
+if (( profiles == 0 )); then
+	echo "AppArmor: no hay perfiles en enforce." >&2
+	exit 1
+fi
 
 NOTIFY=/usr/local/bin/security-notify
 STATE_DIR=/run/apparmor-notify
@@ -21,9 +28,14 @@ mkdir -p "$STATE_DIR"
 # mismo perfil+operacion. Evita avalanchas si algo reintenta en bucle.
 THROTTLE=60
 
-# Sigue el journal del kernel en vivo. --since boot para no arrastrar historico
-# viejo; -f para quedarse escuchando. Solo mensajes de AppArmor con DENIED.
-journalctl -k -f --since "$(date '+%Y-%m-%d %H:%M:%S')" -o cat 2>/dev/null | \
+events() {
+	if systemctl is-active --quiet auditd.service && [[ -f /var/log/audit/audit.log ]]; then
+		tail -n 0 -F /var/log/audit/audit.log
+	else
+		journalctl -k -f -n 0 -o cat
+	fi
+}
+events | \
 while IFS= read -r line; do
 	# Solo denegaciones reales (enforce). Descarta todo lo demas.
 	case "$line" in
@@ -51,7 +63,7 @@ while IFS= read -r line; do
 
 	body="AppArmor bloqueo ${operation:-una operacion} sobre ${name:-?}"
 	[[ -n "$comm" ]] && body="${body} (proceso: ${comm})"
-	body="${body}. Perfil: ${profile:-?}. Si es legitimo, ajusta el perfil o ponlo en complain: sudo aa-complain ${profile:-<perfil>}"
+	body="${body}. Perfil: ${profile:-?}. Revisa la denegación antes de cambiar el perfil."
 
-	[[ -x "$NOTIFY" ]] && "$NOTIFY" critical "AppArmor bloqueo algo" "$body"
+	"$NOTIFY" critical "AppArmor bloqueo algo" "$body" || echo "No se pudo guardar el aviso de AppArmor." >&2
 done

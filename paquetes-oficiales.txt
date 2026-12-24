@@ -3,6 +3,7 @@ adw-gtk-theme
 aide
 aircrack-ng
 amd-ucode
+apparmor
 archiso
 archlinux-xdg-menu
 ark
@@ -85,6 +86,7 @@ lazygit
 less
 libinput-tools
 libisoburn
+libnotify
 libpulse
 libslirp
 libva-intel-driver
@@ -190,6 +192,7 @@ virtiofsd
 vkd3d
 vulkan-nouveau
 vulkan-radeon
+weston
 wget
 wireless_tools
 wireplumber

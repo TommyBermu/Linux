@@ -1,41 +1,33 @@
 #!/usr/bin/env bash
-# Manda una notificacion de escritorio a la sesion grafica activa.
-# Pensado para ejecutarse desde units systemd que corren como root: el
-# notify-send tiene que salir hacia el bus de sesion del usuario (Caelestia
-# escucha ahi), no hacia el root que no tiene daemon de notificaciones.
-#
-# Descubre al usuario grafico dinamicamente (no asume un nombre fijo), igual que
-# el bootstrap evita hardcodear el usuario. Si no hay sesion grafica, sale sin
-# hacer nada.
-#
-# Uso: security-notify <urgencia> <titulo> <cuerpo>
-#   urgencia: low | normal | critical
+# Guarda el ultimo aviso de cada tipo hasta que el usuario pueda recibirlo.
 set -euo pipefail
+umask 077
 
-URGENCY="${1:-normal}"
-TITLE="${2:-Seguridad}"
-BODY="${3:-}"
+queue=/var/lib/bootstrap-notifications
+install -d -m 0700 "$queue"
+exec 9>"$queue/.lock"
+flock -w 10 9
 
-# Busca el UID de la primera sesion grafica/activa de un usuario normal (>=1000).
-# loginctl lista las sesiones; nos quedamos con el UID de una con asiento (seat)
-# o marcada como grafica.
-TARGET_UID=""
-while read -r _sid uid _user _seat _rest; do
-	[[ "$uid" =~ ^[0-9]+$ ]] || continue
-	[[ "$uid" -ge 1000 ]] || continue
-	if [[ -S "/run/user/${uid}/bus" ]]; then
-		TARGET_UID="$uid"
-		break
+if [[ ${1:-} != --flush ]]; then
+	[[ $# == 3 && $1 =~ ^(low|normal|critical)$ ]] || exit 2
+	key=$(printf '%s' "$2" | sha256sum)
+	printf '%s\0' "$@" > "$queue/.message"
+	mv -fT "$queue/.message" "$queue/${key%% *}.msg"
+fi
+
+read -r user < /etc/bootstrap-scan-user
+uid=$(id -u "$user")
+[[ $uid != 0 ]] || exit 2
+runtime=/run/user/$uid
+[[ -S "$runtime/bus" ]] || exit 0
+session=(runuser -u "$user" -- env XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus")
+timeout 5 "${session[@]}" busctl --user list --acquired --no-legend |
+	awk '$1=="org.freedesktop.Notifications" { found=1 } END { exit !found }' || exit 0
+
+for file in "$queue"/*.msg; do
+	[[ -f "$file" ]] || continue
+	mapfile -d '' -t notice < "$file"
+	if timeout 5 "${session[@]}" notify-send -a Seguridad -u "${notice[0]}" -- "${notice[1]}" "${notice[2]}"; then
+		rm -- "$file"
 	fi
-done < <(loginctl list-sessions --no-legend 2>/dev/null)
-
-# Sin sesion de usuario con bus activo, no hay a quien notificar.
-[[ -n "$TARGET_UID" ]] || exit 0
-
-RUNTIME_DIR="/run/user/${TARGET_UID}"
-TARGET_USER="$(id -nu "${TARGET_UID}" 2>/dev/null)" || exit 0
-
-sudo -u "${TARGET_USER}" \
-	DBUS_SESSION_BUS_ADDRESS="unix:path=${RUNTIME_DIR}/bus" \
-	XDG_RUNTIME_DIR="${RUNTIME_DIR}" \
-	notify-send -a "Seguridad" -u "${URGENCY}" -- "${TITLE}" "${BODY}" || true
+done

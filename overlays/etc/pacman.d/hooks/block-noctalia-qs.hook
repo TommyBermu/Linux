@@ -1,0 +1,11 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = noctalia-qs
+
+[Action]
+Description = Bloqueando noctalia-qs: Caelestia requiere aur/quickshell-git
+When = PreTransaction
+Exec = /usr/bin/false
+AbortOnFail

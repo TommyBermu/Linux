@@ -1,6 +1,6 @@
 # Notas y problemas conocidos
 
-## Pantalla negra al cerrar sesión desde Caelestia (resuelto)
+## Pantalla negra al cerrar sesión desde Caelestia
 
 Con Caelestia 2.6.0 e Hyprland 0.57.2, el botón de cerrar sesión a veces
 dejaba la pantalla negra con el cursor. Se confirmó que vuelve a SDDM al
@@ -43,26 +43,30 @@ De ahí que "cada vez que actualizo me vuelve a aparecer noctalia-qs".
 En `bootstrap.sh`, la función `install_quickshell_first()` (llamada al inicio de
 `install_aur_packages`):
 
-1. Si hay un `noctalia-qs` previo, lo elimina con `-Rdd`.
-2. Instala `aur/quickshell-git` explícitamente con `paru -S --aur quickshell-git`
-   **antes** que `caelestia-shell`.
+1. Instala un hook de pacman que bloquea instalar o actualizar `noctalia-qs`.
+2. Instala `aur/quickshell-git` explícitamente **antes** que `caelestia-shell`.
+   Si `noctalia-qs` ya está instalado, paru pide confirmar el reemplazo
+   con las comprobaciones de dependencias habituales.
 
 Con `aur/quickshell-git` instalado, satisface el `Depends: quickshell-git` de
 caelestia-shell por nombre real y paru ya no cae en noctalia-qs. También se
 corrigió `paquetes-aur.txt`: antes decía `quickshell` (suelto, que no satisface
 a caelestia-shell) y ahora dice `quickshell-git`.
 
-### Workaround manual (si vuelve a pasar tras un update)
+### Recuperación si una actualización intenta instalar noctalia-qs
+
+El hook aborta la transacción completa antes de instalar paquetes. Si eso
+ocurre, instala primero el proveedor explícito y repite la actualización.
+
 ```bash
-sudo pacman -Rdd noctalia-qs
 paru -S --needed --aur quickshell-git
+paru -Syu
 ```
 
-### Idea pendiente de blindaje (NO aplicada todavía)
-Para evitarlo de raíz en los updates se podría añadir `noctalia-qs` a
-`IgnorePkg` en `pacman.conf`, o usar pinning/assume-installed para que paru
-nunca lo considere como proveedor. Decidido dejarlo fuera por ahora; esta nota
-queda como recordatorio.
+El hook permite quitar `noctalia-qs` al instalar su sustituto. Si más adelante
+quieres usar ese proveedor deliberadamente, retira
+`/etc/pacman.d/hooks/block-noctalia-qs.hook`. El bootstrap lo volverá a desplegar
+en la siguiente ejecución.
 
 
 ## problemas de red

@@ -1,7 +1,8 @@
 [Unit]
 Description=AppArmor: notifica al escritorio solo las denegaciones reales (enforce)
-After=apparmor.service systemd-journald.service
-Wants=apparmor.service
+After=apparmor.service systemd-journald.service auditd.service
+Requires=apparmor.service
+ConditionSecurity=apparmor
 
 [Service]
 Type=simple

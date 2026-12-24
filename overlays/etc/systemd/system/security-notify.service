@@ -1,0 +1,6 @@
+[Unit]
+Description=Entrega avisos de seguridad pendientes
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/security-notify --flush

@@ -1,0 +1,9 @@
+[Unit]
+Description=Reintenta los avisos de seguridad al volver a una sesion grafica
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

@@ -1,15 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Acciones posteriores al bootstrap que NO se pueden automatizar dentro de
-# bootstrap.sh porque dependen de pasos interactivos ya hechos:
-#   - La clave SSH ya subida y autorizada en GitHub (para pasar los remotes a git@).
-#   - El login de Microsoft para OneDrive (autenticacion por navegador).
-#
-# Se ejecuta como el usuario normal (NO root): toca el home, remotes git y la
-# config de OneDrive del usuario.
-#
-# Uso:  bash post-bootstrap.sh
+# Preparación interactiva de GitHub y OneDrive tras el bootstrap.
+# Uso: bash post-bootstrap.sh (como usuario normal)
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -21,26 +14,86 @@ if [[ $EUID -eq 0 ]]; then
 	exit 1
 fi
 
-# --- 1. Remotes git a SSH (git@) -------------------------------------------
-# Todos los repos propios se clonan por HTTPS en el bootstrap (no requiere la
-# clave SSH autorizada) y se pasan a SSH aqui, una vez la clave ya esta subida
-# a GitHub, para poder hacer push. Son: nvim, tmux (en ~/.config) y linux (este
-# repo). Se hace en el mismo punto para dejar los remotes coherentes.
+# GitHub publica esta clave Ed25519 y su huella SHA-256.
+# https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints
+GITHUB_HOST_KEY='github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl'
+
 set_ssh_remote() {
-	local dir="$1" url="$2"
-	if [[ -d "${dir}/.git" ]]; then
-		git -C "$dir" remote set-url origin "$url" \
-			&& log "remote de ${dir} -> ${url}" \
-			|| warn "No se pudo cambiar el remote de ${dir}"
-	else
-		warn "No es un repo git: ${dir}; se omite"
+	local dir=$1 repo=$2 origin target="git@github.com:$2.git"
+	[[ -e "$dir/.git" ]] || return 0
+	origin=$(git -C "$dir" config --get-all remote.origin.url || true)
+	[[ "$origin" != "$target" ]] || return 0
+	if [[ "$origin" != "https://github.com/$repo.git" && "$origin" != "https://github.com/$repo" ]] ||
+		git -C "$dir" config --get-all remote.origin.pushurl >/dev/null; then
+		warn "Se conserva el origen personalizado de $dir"
+		return 0
 	fi
+	git -C "$dir" remote set-url origin "$target"
+	log "Origen SSH guardado en $dir"
 }
 
-log "Pasando los remotes de los repos propios a SSH (git@)"
-set_ssh_remote "${HOME}/.config/nvim" "git@github.com:TommyBermu/nvim.git"
-set_ssh_remote "${HOME}/.config/tmux" "git@github.com:TommyBermu/tmux.git"
-set_ssh_remote "$REPO_DIR"            "git@github.com:TommyBermu/linux.git"
+setup_github() {
+	local dir="$HOME/.ssh" key="$HOME/.ssh/id_ed25519" file host_key pub answer
+	[[ -t 0 ]] || { warn "Para configurar GitHub por SSH, ejecuta este script en una terminal."; return; }
+	[[ ! -L "$dir" ]] || { warn "Revisa el enlace $dir antes de configurar SSH."; return; }
+	(umask 077; mkdir -p "$dir")
+	chmod 0700 "$dir"
+	for file in "$key" "$key.pub" "$dir/known_hosts"; do
+		if [[ -L "$file" || ( -e "$file" && ( ! -f "$file" || ! -O "$file" || $(stat -c %h "$file") != 1 ) ) ]]; then
+			warn "Revisa el archivo $file antes de configurar SSH."
+			return
+		fi
+	done
+
+	if [[ ! -s "$key" ]]; then
+		if [[ -e "$key" || -e "$key.pub" ]]; then
+			warn "Par de claves incompleto. Se conservan los archivos existentes."
+			return
+		fi
+		log "Elige una frase de paso para tu clave SSH."
+		ssh-keygen -t ed25519 -C "$(id -un)@$(hostname 2>/dev/null || uname -n)" -f "$key" ||
+			{ warn "No se creó la clave."; return; }
+	fi
+	chmod 0600 "$key"
+	if ssh-keygen -y -P '' -f "$key" >/dev/null 2>&1; then
+		log "Protege la clave con una frase de paso. La actual está vacía."
+		ssh-keygen -p -f "$key" || { warn "No se cambió la frase de paso."; return; }
+		if ssh-keygen -y -P '' -f "$key" >/dev/null 2>&1; then
+			warn "La clave sigue sin frase de paso. Se conservan los remotos HTTPS."
+			return
+		fi
+	fi
+	if [[ ! -s "$key.pub" ]]; then
+		pub=$(ssh-keygen -y -f "$key") || { warn "No se pudo recuperar la clave pública."; return; }
+		printf '%s\n' "$pub" > "$key.pub"
+	fi
+
+	host_key=$(ssh-keygen -F github.com -f "$dir/known_hosts" 2>/dev/null |
+		awk '$2=="ssh-ed25519" {print $3}' | sort -u || true)
+	if [[ -n "$host_key" && "$host_key" != "${GITHUB_HOST_KEY##* }" ]]; then
+		warn "La clave Ed25519 de GitHub almacenada difiere de la publicada. Revisa known_hosts."
+		return
+	fi
+	if [[ -z "$host_key" ]]; then
+		(umask 077; printf '\n%s\n' "$GITHUB_HOST_KEY" >> "$dir/known_hosts")
+	fi
+
+	log "Agrega esta clave pública a https://github.com/settings/keys si aún no está registrada."
+	cat "$key.pub"
+	read -r -p "¿Comprobar ahora el acceso SSH y actualizar los remotos? [s/N] " answer || return 0
+	[[ "${answer,,}" =~ ^(s|si|sí)$ ]] || return 0
+	if ! env -u GIT_SSH_COMMAND -u GIT_SSH git \
+		-c core.sshCommand='ssh -F /dev/null -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519 -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=~/.ssh/known_hosts -o IdentitiesOnly=yes -i ~/.ssh/id_ed25519' \
+		ls-remote --exit-code git@github.com:TommyBermu/linux.git HEAD >/dev/null; then
+		warn "No se pudo verificar el acceso por SSH. Se conservan los remotos."
+		return
+	fi
+	set_ssh_remote "$HOME/.config/nvim" TommyBermu/nvim
+	set_ssh_remote "$HOME/.config/tmux" TommyBermu/tmux
+	set_ssh_remote "$REPO_DIR" TommyBermu/linux
+}
+
+setup_github
 
 # --- 2. Carpetas bloat de XDG y user-dirs ----------------------------------
 # xdg-user-dirs crea carpetas que no uso (Music, Templates, Public, Desktop).
@@ -71,32 +124,45 @@ if command -v xdg-user-dirs-update >/dev/null 2>&1; then
 fi
 
 # --- 3. OneDrive (abraunegg) -----------------------------------------------
-# El paquete (onedrive-abraunegg) ya se instala en el bootstrap. Aqui se
-# autentica (login interactivo de Microsoft en el navegador) y se habilita la
-# sincronizacion automatica como servicio de usuario. Si ya hay un token de
-# refresco, no se re-autentica.
-if command -v onedrive >/dev/null 2>&1; then
-	if [[ -f "${HOME}/.config/onedrive/refresh_token" ]]; then
-		log "OneDrive ya esta autenticado (hay refresh_token); no se repite el login"
-	else
-		log "Autenticando OneDrive (se abrira el navegador para el login de Microsoft)"
-		onedrive || warn "La autenticacion de OneDrive no se completo"
+link_onedrive_folder() {
+	local name=$1 dir="$HOME/$1" target="OneDrive/$1"
+	if [[ ! -d "$HOME/$target" || -L "$HOME/$target" || -L "$HOME/OneDrive" ]]; then
+		warn "Falta el directorio sincronizado $target. Se conserva $dir."
+		return
 	fi
-
-	# Servicio de usuario: sincroniza en segundo plano al iniciar sesion.
-	if systemctl --user list-unit-files onedrive.service >/dev/null 2>&1; then
-		systemctl --user enable --now onedrive.service >/dev/null 2>&1 \
-			&& log "Servicio de usuario onedrive habilitado" \
-			|| warn "No se pudo habilitar el servicio de usuario onedrive"
-	else
-		warn "No existe la unit de usuario onedrive.service; sincroniza a mano con 'onedrive --sync'"
+	if [[ -L "$dir" && $(readlink "$dir") == "$target" ]]; then return; fi
+	if [[ -L "$dir" || -e "$dir" ]] && ! rmdir -- "$dir" 2>/dev/null; then
+		warn "Se conserva $dir. Revisa su contenido antes de moverlo a OneDrive."
+		return
 	fi
-else
-	warn "onedrive no instalado; se omite (¿quedo en paquetes-aur.txt?)"
-fi
+	ln -sT -- "$target" "$dir" || warn "No se pudo enlazar $dir con $target"
+}
 
-# Los symlinks ~/Documents -> OneDrive/Documents y ~/Pictures -> OneDrive/Pictures
-# los crea bootstrap.sh (apply_overlays). Quedan validos en cuanto OneDrive baje
-# esas carpetas.
+setup_onedrive() {
+	if ! command -v onedrive >/dev/null; then
+		warn "OneDrive no instalado; se omite."
+		return
+	fi
+	local token="${XDG_CONFIG_HOME:-$HOME/.config}/onedrive/refresh_token"
+	if [[ ! -s "$token" ]]; then
+		log "Completa la autenticación de Microsoft."
+		onedrive || { warn "La autenticación no se completó."; return; }
+	fi
+	if [[ ! -s "$token" ]] || ! onedrive --display-quota >/dev/null; then
+		warn "No se pudo comprobar el acceso a OneDrive. Se omite la activación y los enlaces."
+		return
+	fi
+	if ! systemctl --user is-active --quiet onedrive.service && ! onedrive --sync; then
+		warn "La primera sincronización falló. Se omite la activación y los enlaces."
+		return
+	fi
+	if ! systemctl --user enable --now onedrive.service || ! systemctl --user is-active --quiet onedrive.service; then
+		warn "OneDrive no quedó activo. Revisa journalctl --user -u onedrive."
+		return
+	fi
+	link_onedrive_folder Documents
+	link_onedrive_folder Pictures
+}
 
-log "post-bootstrap completo"
+setup_onedrive
+log "post-bootstrap terminado"

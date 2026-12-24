@@ -8,11 +8,11 @@ Comment=Edit PDF files
 # /usr/share/applications) para interceptar tambien la apertura desde el menu y
 # al abrir un PDF, no solo cuando se teclea el binario en una terminal. Al estar
 # en el home, no lo pisa una actualizacion del paquete.
-Exec=firejail /opt/master-pdf-editor-5/masterpdfeditor5 %f
+Exec=/usr/bin/firejail --profile=masterpdfeditor5 /opt/master-pdf-editor-5/masterpdfeditor5 %f
 Path=/opt/master-pdf-editor-5
 Terminal=false
 Icon=/opt/master-pdf-editor-5/masterpdfeditor5.png
 Type=Application
-Categories=Office;Graphics;
+Categories=Office;
 MimeType=application/pdf;application/x-bzpdf;application/x-gzpdf;
 StartupWMClass=masterpdfeditor5

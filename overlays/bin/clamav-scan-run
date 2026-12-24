@@ -1,52 +1,51 @@
 #!/usr/bin/env bash
-# Escaneo de ClamAV sobre las zonas de riesgo (donde aterriza lo que se descarga
-# o sincroniza). No usa el daemon clamd (que residente consume ~1-2 GB de RAM):
-# corre clamscan puntual, mas lento pero sin coste permanente.
-#
-# Rutas: Downloads y OneDrive del usuario grafico (OneDrive incluye Documents y
-# Pictures via symlink) mas los temporales del sistema. No escanea todo el home
-# ni / para no tardar horas. El usuario no se hardcodea: se descubre su home.
-set -uo pipefail
+# Escaneo puntual de descargas, OneDrive y temporales.
+set -euo pipefail
+umask 077
 
 LOG=/var/log/clamav/clamav-scan.log
 NOTIFY=/usr/local/bin/security-notify
-
-# Descubre el home del usuario grafico (primera sesion de un usuario >=1000).
-USER_HOME=""
-while read -r _sid uid _rest; do
-	[[ "$uid" =~ ^[0-9]+$ ]] || continue
-	[[ "$uid" -ge 1000 ]] || continue
-	USER_HOME="$(getent passwd "$uid" | cut -d: -f6)"
-	[[ -n "$USER_HOME" ]] && break
-done < <(loginctl list-sessions --no-legend 2>/dev/null)
-
-# Temporales del sistema siempre; rutas del home solo si se pudo resolver.
-TARGETS=(/tmp /var/tmp)
-if [[ -n "$USER_HOME" ]]; then
-	TARGETS+=("${USER_HOME}/Downloads" "${USER_HOME}/OneDrive")
-fi
-
-# Solo rutas que existan, para que clamscan no aborte por una ausente.
-scan=()
-for t in "${TARGETS[@]}"; do
-	[[ -e "$t" ]] && scan+=("$t")
-done
-[[ ${#scan[@]} -eq 0 ]] && exit 0
-
 mkdir -p "$(dirname "$LOG")"
+report=$(mktemp "$LOG.XXXXXXXX")
+trap 'rm -f -- "$report"' EXIT
 
-# -r recursivo, -i solo reporta infectados, --stdout junta todo en el log.
-# clamscan devuelve: 0 = limpio, 1 = virus encontrado, 2 = error.
-clamscan -r -i --stdout "${scan[@]}" >"$LOG" 2>&1
-rc=$?
+scan() {
+	local user home
+	read -r user < /etc/bootstrap-scan-user || return 2
+	[[ $(id -u "$user") =~ ^[1-9][0-9]*$ ]] || return 2
+	home=$(getent passwd "$user" | cut -d: -f6) || return 2
+	if [[ "$home" != /* || "$home" == / || ! -d "$home/Downloads" ]]; then
+		echo "No está disponible la carpeta Downloads del usuario de escaneo."
+		return 2
+	fi
+	local path
+	local -a targets=(/tmp /var/tmp)
+	for path in "$home/Downloads" "$home/OneDrive"; do
+		[[ ! -L "$path" ]] || return 2
+		if [[ -e "$path" ]]; then
+			[[ -d "$path" ]] || return 2
+			targets+=("$path")
+		fi
+	done
+	clamscan -r -i --stdout --follow-dir-symlinks=0 --follow-file-symlinks=0 \
+		--cross-fs=no --fail-if-cvd-older-than=7 "${targets[@]}"
+}
 
-if [[ "$rc" -eq 1 ]]; then
-	found="$(grep -c 'FOUND$' "$LOG" 2>/dev/null || echo '?')"
-	[[ -x "$NOTIFY" ]] && "$NOTIFY" critical "ClamAV: malware detectado" \
-		"Se encontraron ${found} archivo(s) infectado(s). Revisa ${LOG}"
-elif [[ "$rc" -ne 0 ]]; then
-	[[ -x "$NOTIFY" ]] && "$NOTIFY" normal "ClamAV: error de escaneo" \
-		"El escaneo fallo (codigo ${rc}). Revisa ${LOG}"
-fi
-
-exit 0
+rc=0
+scan > "$report" 2>&1 || rc=$?
+mv -fT -- "$report" "$LOG"
+case "$rc" in
+	0) echo "ClamAV: escaneo limpio" ;;
+	1)
+		if grep -q ' FOUND$' "$LOG"; then
+			"$NOTIFY" critical "ClamAV: malware detectado" "Revisa $LOG"
+			exit 0
+		fi
+		rc=2
+		;&
+	*)
+		echo "ClamAV: escaneo fallido ($rc). Revisa $LOG y el servicio clamav-freshclam." >&2
+		"$NOTIFY" critical "ClamAV: error de escaneo" "Código $rc. Revisa $LOG" || true
+		exit "$rc"
+		;;
+esac
