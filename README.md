@@ -12,14 +12,20 @@ Script para dejar una instalacion nueva de Arch igual a mi setup (paquetes + con
 
 ```bash
 cd ~/Linux
+sudo bash bootstrap.sh --check
 sudo bash bootstrap.sh
 ```
 
 El script detecta automaticamente el usuario que ejecuto sudo (`SUDO_USER`).
+`--check` comprueba los requisitos locales antes de instalar paquetes.
+Al terminar, ejecuta `bash post-bootstrap.sh` como usuario normal. Ahí se
+prepara la clave SSH con frase de paso y se verifica el acceso a GitHub antes
+de cambiar los remotos propios. OneDrive comprueba el acceso y la
+sincronización antes de habilitar su servicio o enlazar Documents y Pictures.
 
 ## Que aplica
 
-1. Configura clave SSH para el usuario.
+1. Actualiza Arch e instala los requisitos de los repositorios.
 2. Clona/actualiza oh-my-bash en `~/.config/oh-my-bash` y copia el tema lambda.
 3. Configura los repos de CachyOS y BlackArch e instala tres kernels con sus headers
    (`linux-lts`, `linux-cachyos` y `linux-cachyos-hardened`).
@@ -49,6 +55,10 @@ El script detecta automaticamente el usuario que ejecuto sudo (`SUDO_USER`).
 El stack de seguridad lo arma `setup_security_baseline()` + `setup_apparmor()`:
 
 - **AIDE (integridad de archivos).** Baseline en `/var/lib/aide/aide.db.gz`.
+  - En una instalación limpia se aplica `overlays/etc/aide.conf`, con SHA-256
+    en configuración, arranque y ejecutables locales, además de rutas de
+    inicio seleccionadas en HOME. Con una referencia existente se conservan
+    tanto la base como sus reglas.
   - En una instalacion limpia se crea tras los paquetes de repositorios
     configurados (incluidos CachyOS y BlackArch), antes de instalar paru y
     los paquetes del AUR. Si ya existe, se conserva. Si falla la creacion,
@@ -59,20 +69,30 @@ El stack de seguridad lo arma `setup_security_baseline()` + `setup_apparmor()`:
     los cambios de configuracion y los paquetes instalados desde la primera
     referencia. Investiga cualquier diferencia inesperada antes de seguir.
   - Solo cuando confies en el estado completo ejecuta `sudo aide-init`.
+    La referencia anterior se guarda en `/var/lib/aide/aide.db.gz.previous`.
     Repite la revision tras futuras actualizaciones antes de renovar la base.
   - `aide-check.timer` compara a diario y notifica diferencias, incluidas
     actualizaciones legitimas. Informe en `/var/log/aide/aide-check.log`.
-- **ClamAV.** `clamav-scan.timer` diario sobre zonas de riesgo (sin daemon).
-  `clamav-freshclam` mantiene las firmas al dia.
-- **AppArmor.** Activo via LSM (linea de kernel en GRUB). `apparmor-notify`
-  avisa SOLO de denegaciones reales (DENIED en enforce), con throttle; no
-  spamea con el ruido de perfiles en complain.
+- **ClamAV.** Escanea Downloads, OneDrive si existe y los temporales,
+  aun sin sesión iniciada.
+  `clamav-freshclam` actualiza las firmas. Los errores quedan en el servicio
+  y en el informe privado de `/var/log/clamav`.
+- **AppArmor.** GRUB incluye AppArmor en la lista LSM. Tras el primer reinicio,
+  `sudo aa-status` permite comprobar los perfiles cargados y procesos en
+  enforce. El notificador requiere perfiles activos y avisa de denegaciones.
+- **Firejail.** Solo el lanzador de Master PDF Editor usa el perfil
+  `masterpdfeditor5`. La asociación PDF se conserva.
 - **Lynis.** Auditoria de hardening semanal (`lynis-audit.timer`).
+- **Avisos.** Si el escritorio está cerrado, se guarda el aviso más reciente
+  de cada tipo y se reintenta durante la siguiente sesión.
 
 ## Scripts auxiliares
 
 - `clst.sh` — reaplica la config de quickshell (Caelestia) tras cada actualizacion
   que la sobrescribe. Se ejecuta con `sudo`.
+- `flash-iso imagen.iso` — muestra los USB extraíbles disponibles, pide
+  confirmación y verifica la grabación. También puedes indicar el destino
+  explícitamente o usar `flash-iso --check imagen.iso /dev/sdX` para revisarlo sin escribir.
 
 
 

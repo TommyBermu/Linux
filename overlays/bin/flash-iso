@@ -1,44 +1,115 @@
-#!/bin/bash
+#!/usr/bin/env bash
+# Graba únicamente en un disco USB extraíble, completo y en desuso.
+set -Eeuo pipefail
+export LC_ALL=C
 
-# Ensure two arguments are provided
-if [ "$#" -ne 2 ]; then
-    echo "Usage: flash-iso <source_iso> <target_device>"
-    exit 1
-fi
+fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 
-ISO_FILE="$1"
-TARGET_DEV="$2"
+usage() {
+	printf '%s\n' 'Uso: flash-iso [imagen.iso [dispositivo]]' \
+		'     flash-iso --check imagen.iso dispositivo' \
+		'Sin dispositivo se muestra un menú. --check solo inspecciona el destino.'
+}
 
-# Check if file and device exist
-if [ ! -f "$ISO_FILE" ]; then
-    echo "Error: ISO file not found."
-    exit 1
-fi
+disk_identity() {
+	local dev=$1
+	lsblk -bdnro PATH,MAJ:MIN,SIZE,MODEL,SERIAL -- "$dev" || return 1
+	if [[ -r /sys/class/block/${dev##*/}/diskseq ]]; then
+		cat "/sys/class/block/${dev##*/}/diskseq"
+	fi
+}
 
-if [ ! -b "$TARGET_DEV" ]; then
-    echo "Error: Target device not found or is not a block device."
-    exit 1
-fi
+inspect_disk() (
+	local dev=$1 iso_size=$2 tree root swap path bytes
+	[[ -b "$dev" ]] || fail "$dev no es un dispositivo de bloques."
+	[[ $(lsblk -dnro TYPE,TRAN,RM,RO -- "$dev") == 'disk usb 1 0' ]] ||
+		fail "Elige un disco USB extraíble y escribible, como /dev/sdb."
+	tree=$(lsblk -nrpo NAME,TYPE,MAJ:MIN,MOUNTPOINTS -- "$dev") ||
+		fail "No se pudo inspeccionar $dev."
+	root=$(findmnt -nro MAJ:MIN -T /) || fail "No se pudo identificar el sistema de archivos raíz."
+	awk -v root="$root" '
+		$3==root || NF!=3 || ($2!="disk" && $2!="part") {busy=1}
+		END {exit (busy || NR==0)}
+	' <<< "$tree" || fail "$dev es el disco del sistema, está montado o tiene un volumen en uso."
+	swap=$(swapon --show=NAME --noheadings --raw) || fail "No se pudo comprobar el swap."
+	while IFS= read -r path; do
+		[[ -b "$path" ]] || continue
+		path=$(realpath -e -- "$path") || fail "No se pudo identificar el dispositivo de swap."
+		if awk -v path="$path" '$1==path {found=1} END {exit !found}' <<< "$tree"; then
+			fail "$dev contiene swap activo."
+		fi
+	done <<< "$swap"
+	bytes=$(lsblk -bdnro SIZE -- "$dev")
+	if [[ ! "$bytes" =~ ^[0-9]+$ ]] || (( bytes < iso_size )); then
+		fail "La imagen no cabe en $dev."
+	fi
+	disk_identity "$dev"
+)
 
-# 1. Start flashing process
-echo "Writing $ISO_FILE to $TARGET_DEV..."
-sudo dd if="$ISO_FILE" of="$TARGET_DEV" bs=4M status=progress oflag=direct
-sync
+choose_disk() {
+	local size=$1 disk candidates choice
+	local -a disks=() labels=()
+	candidates=$(lsblk -dnro PATH,TYPE,TRAN,RM,RO |
+		awk '$2=="disk" && $3=="usb" && $4==1 && $5==0 {print $1}') ||
+		fail "No se pudieron enumerar los discos."
+	while IFS= read -r disk; do
+		[[ -n "$disk" ]] || continue
+		inspect_disk "$disk" "$size" >/dev/null 2>&1 || continue
+		disks+=("$disk")
+		labels+=("$disk — $(lsblk -dno SIZE,MODEL -- "$disk")")
+	done <<< "$candidates"
+	(( ${#disks[@]} )) || fail "No hay USB extraíbles disponibles. Desmonta sus particiones y vuelve a intentar."
+	local PS3='Elige el USB de destino: '
+	select choice in "${labels[@]}" 'Cancelar'; do
+		[[ -n "$choice" ]] || { printf 'Selecciona un número del menú.\n' >&2; continue; }
+		[[ "$choice" != Cancelar ]] || fail "Operación cancelada."
+		printf '%s\n' "${disks[10#$REPLY-1]}"
+		return
+	done
+	fail "Operación cancelada."
+}
 
-# 2. Hash Verification
-echo -e "\nInitializing integrity check..."
-ISO_SIZE=$(stat -c %s "$ISO_FILE")
-ISO_HASH=$(sha256sum "$ISO_FILE" | awk '{print $1}')
-DEV_HASH=$(sudo head -c "$ISO_SIZE" "$TARGET_DEV" | sha256sum | awk '{print $1}')
+main() {
+	local check=no iso dev size identity reply expected actual
+	case "${1:-}" in
+		-h|--help) usage; return ;;
+		--check) check=yes; shift; [[ $# == 2 ]] || { usage >&2; return 2; } ;;
+	esac
+	(( $# <= 2 )) || { usage >&2; return 2; }
+	[[ "$check" == yes || -t 0 ]] || fail "Ejecuta desde una terminal para confirmar el borrado."
 
-echo "------------------------------------------------"
-echo "Source Hash: $ISO_HASH"
-echo "Target Hash: $DEV_HASH"
-echo "------------------------------------------------"
+	iso="${1:-}"
+	if [[ -z "$iso" ]]; then read -erp 'Ruta de la ISO: ' iso || fail "Operación cancelada."; fi
+	if [[ "$iso" == '~/'* ]]; then iso="$HOME/${iso:2}"; fi
+	iso=$(realpath -e -- "$iso") || fail "No se encontró la imagen."
+	[[ -f "$iso" && -s "$iso" && -r "$iso" ]] || fail "La imagen debe ser un archivo legible y no vacío."
+	file -b -- "$iso" | grep -Ei 'ISO 9660|UDF filesystem' >/dev/null ||
+		fail "El archivo no parece una imagen ISO."
+	size=$(stat -c %s -- "$iso")
 
-if [ "$ISO_HASH" == "$DEV_HASH" ]; then
-    echo "SUCCESS: Verification passed. Media is ready."
-else
-    echo "FAILURE: Hash mismatch detected. Do not use this media."
-    exit 1
-fi
+	dev="${2:-}"
+	if [[ -z "$dev" ]]; then dev=$(choose_disk "$size"); fi
+	dev=$(realpath -e -- "$dev") || fail "No se encontró el destino."
+	[[ "$dev" == /dev/* ]] || fail "El destino debe estar en /dev."
+	identity=$(inspect_disk "$dev" "$size")
+	printf 'Imagen %s (%s bytes)\nDestino %s\n' "$iso" "$size" "$(lsblk -dno PATH,SIZE,MODEL,SERIAL -- "$dev")"
+	if [[ "$check" == yes ]]; then return; fi
+	printf 'Se borrará todo el contenido de %s.\n' "$dev"
+	read -rp "Escribe BORRAR $dev para continuar: " reply || fail "Operación cancelada."
+	[[ "$reply" == "BORRAR $dev" ]] || fail "Operación cancelada."
+
+	expected=$(sha256sum < "$iso")
+	sudo -v
+	[[ $(inspect_disk "$dev" "$size") == "$identity" ]] || fail "El destino cambió o dejó de estar disponible."
+	# La imagen se abre como usuario. dd solo necesita privilegios para el USB.
+	# shellcheck disable=SC2024
+	sudo dd of="$dev" bs=4M conv=fsync,nocreat oflag=nofollow status=progress < "$iso" ||
+		fail "Falló la grabación. No uses este medio."
+	[[ $(disk_identity "$dev") == "$identity" ]] || fail "El destino cambió después de escribir."
+	printf '\nVerificando los datos grabados con SHA-256...\n'
+	actual=$(sudo head -c "$size" -- "$dev" | sha256sum) || fail "No se pudo leer el destino."
+	[[ "$actual" == "$expected" ]] || fail "Los datos del USB difieren de la imagen. No uses este medio."
+	printf 'Grabación verificada. El USB está listo.\n'
+}
+
+main "$@"
