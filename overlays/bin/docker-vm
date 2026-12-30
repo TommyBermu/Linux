@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 """Docker en una VM KVM de usuario. Solo comparte ~/Projects."""
+
 import argparse
 import fcntl
 import hashlib
 import http.client
 import json
 import os
-from pathlib import Path
 import re
 import subprocess as sp
 import sys
 import tempfile
 import time
 import urllib.request
+from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
 NAME = "docker-vm"
@@ -23,10 +24,29 @@ SOCKET = RUNTIME / "docker.sock"
 CONTROL = RUNTIME / "ssh"
 ENDPOINT = f"unix://{SOCKET}"
 VIRSH = ["virsh", "-c", "qemu:///session"]
-SSH = ["ssh", "-F", "/dev/null", "-p", "22222", "-i", str(BASE / "key"),
-       "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=4",
-       "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={BASE}/known_hosts",
-       "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3"]
+SSH = [
+    "ssh",
+    "-F",
+    "/dev/null",
+    "-p",
+    "22222",
+    "-i",
+    str(BASE / "key"),
+    "-o",
+    "IdentitiesOnly=yes",
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "ConnectTimeout=4",
+    "-o",
+    "StrictHostKeyChecking=yes",
+    "-o",
+    f"UserKnownHostsFile={BASE}/known_hosts",
+    "-o",
+    "ServerAliveInterval=10",
+    "-o",
+    "ServerAliveCountMax=3",
+]
 GUEST = "vm@127.0.0.1"
 URL = "https://cloud.debian.org/images/cloud/trixie/latest/"
 IMAGE = "debian-13-generic-amd64.qcow2"
@@ -89,26 +109,66 @@ def seed(tmp):
     pub = (tmp / "host.pub").read_text()
     (tmp / "known_hosts").write_text("[127.0.0.1]:22222 " + pub)
     config = {
-        "users": [{"name": "vm", "shell": "/bin/bash", "lock_passwd": True,
-                   "sudo": "ALL=(ALL) NOPASSWD:ALL",
-                   "ssh_authorized_keys": [(tmp / "key.pub").read_text().strip()]}],
-        "ssh_pwauth": False, "disable_root": True,
-        "ssh_keys": {"ed25519_private": (tmp / "host").read_text(),
-                     "ed25519_public": pub.strip()},
-        "growpart": {"mode": "auto", "devices": ["/"]}, "resize_rootfs": True,
+        "users": [
+            {
+                "name": "vm",
+                "shell": "/bin/bash",
+                "lock_passwd": True,
+                "sudo": "ALL=(ALL) NOPASSWD:ALL",
+                "ssh_authorized_keys": [(tmp / "key.pub").read_text().strip()],
+            }
+        ],
+        "ssh_pwauth": False,
+        "disable_root": True,
+        "ssh_keys": {
+            "ed25519_private": (tmp / "host").read_text(),
+            "ed25519_public": pub.strip(),
+        },
+        "growpart": {"mode": "auto", "devices": ["/"]},
+        "resize_rootfs": True,
     }
     (tmp / "user-data").write_text("#cloud-config\n" + json.dumps(config) + "\n")
-    (tmp / "meta-data").write_text("instance-id: docker-vm-01\nlocal-hostname: docker-vm\n")
-    run("xorriso", "-as", "mkisofs", "-quiet", "-V", "cidata", "-J", "-r",
-        "-o", "seed.iso", "user-data", "meta-data", cwd=tmp)
+    (tmp / "meta-data").write_text(
+        "instance-id: docker-vm-01\nlocal-hostname: docker-vm\n"
+    )
+    run(
+        "xorriso",
+        "-as",
+        "mkisofs",
+        "-quiet",
+        "-V",
+        "cidata",
+        "-J",
+        "-r",
+        "-o",
+        "seed.iso",
+        "user-data",
+        "meta-data",
+        cwd=tmp,
+    )
 
 
 def download(tmp):
     print("Descargando Debian 13 y comprobando SHA-512…", flush=True)
-    curl = ["curl", "--proto", "=https", "--proto-redir", "=https", "-fsSL", "--retry", "3"]
+    curl = [
+        "curl",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "-fsSL",
+        "--retry",
+        "3",
+    ]
     sums = output(*curl, URL + "SHA512SUMS")
-    expected = next((s.split()[0] for s in sums.splitlines()
-                     if s.split() and s.split()[-1].lstrip("*./") == IMAGE), None)
+    expected = next(
+        (
+            s.split()[0]
+            for s in sums.splitlines()
+            if s.split() and s.split()[-1].lstrip("*./") == IMAGE
+        ),
+        None,
+    )
     if not expected:
         sys.exit(f"No se encontró la suma de {IMAGE}.")
     disk = tmp / "disk.qcow2"
@@ -126,8 +186,10 @@ def provision():
         sys.exit("~/Projects debe ser un directorio real para no compartir otra ruta.")
     PROJECTS.mkdir(exist_ok=True)
     known = NAME in output(*VIRSH, "list", "--all", "--name").splitlines()
-    if known and (not (BASE / "domain.xml").exists() or
-                  str(BASE / "disk.qcow2") not in output(*VIRSH, "domblklist", NAME)):
+    if known and (
+        not (BASE / "domain.xml").exists()
+        or str(BASE / "disk.qcow2") not in output(*VIRSH, "domblklist", NAME)
+    ):
         sys.exit("Ya existe otra VM llamada docker-vm. No se modifica.")
     if not (BASE / "domain.xml").exists():
         BASE.parent.mkdir(parents=True, exist_ok=True)
@@ -184,10 +246,22 @@ def running():
 def context():
     if os.getenv("DOCKER_HOST") or os.getenv("DOCKER_CONTEXT"):
         sys.exit("Quita DOCKER_HOST y DOCKER_CONTEXT antes de iniciar la VM.")
-    if NAME not in output("docker", "context", "ls", "--format", "{{.Name}}").splitlines():
+    if (
+        NAME
+        not in output("docker", "context", "ls", "--format", "{{.Name}}").splitlines()
+    ):
         run("docker", "context", "create", NAME, "--docker", f"host={ENDPOINT}")
-    if output("docker", "context", "inspect", NAME, "--format",
-              "{{.Endpoints.docker.Host}}") != ENDPOINT:
+    if (
+        output(
+            "docker",
+            "context",
+            "inspect",
+            NAME,
+            "--format",
+            "{{.Endpoints.docker.Host}}",
+        )
+        != ENDPOINT
+    ):
         sys.exit("Existe otro contexto docker-vm. Se conserva sin cambios.")
     if output("docker", "context", "show") != NAME:
         run("docker", "context", "use", NAME)
@@ -217,9 +291,16 @@ def start():
     for _ in range(60):
         try:
             with opener.open("http://127.0.0.1:9000/api/status", timeout=2) as response:
-                if (SOCKET.is_socket() and response.status == 200 and
-                        sp.run(["docker", "--context", NAME, "info"], stdout=sp.DEVNULL,
-                               stderr=sp.DEVNULL).returncode == 0):
+                if (
+                    SOCKET.is_socket()
+                    and response.status == 200
+                    and sp.run(
+                        ["docker", "--context", NAME, "info"],
+                        stdout=sp.DEVNULL,
+                        stderr=sp.DEVNULL,
+                    ).returncode
+                    == 0
+                ):
                     print("Docker listo. Portainer en http://localhost:9000")
                     return
         except (OSError, http.client.HTTPException):
@@ -229,8 +310,10 @@ def start():
 
 
 def stop():
-    if running() and (not (BASE / "domain.xml").exists() or
-                      str(BASE / "disk.qcow2") not in output(*VIRSH, "domblklist", NAME)):
+    if running() and (
+        not (BASE / "domain.xml").exists()
+        or str(BASE / "disk.qcow2") not in output(*VIRSH, "domblklist", NAME)
+    ):
         sys.exit("Esta VM no pertenece al bootstrap. No se apaga.")
     run("systemctl", "--user", "stop", UNIT)
     if running():
@@ -243,11 +326,17 @@ def stop():
 
 
 def balloon():
-    stats = {k: int(v) // 1024 for k, v in
-             (line.split() for line in output(*VIRSH, "dommemstat", NAME).splitlines())}
+    stats = {
+        k: int(v) // 1024
+        for k, v in (
+            line.split() for line in output(*VIRSH, "dommemstat", NAME).splitlines()
+        )
+    }
     if "usable" not in stats or "actual" not in stats:
         return
-    maximum = int(output(*VIRSH, "dominfo", NAME).split("Max memory:")[1].split()[0]) // 1024
+    maximum = (
+        int(output(*VIRSH, "dominfo", NAME).split("Max memory:")[1].split()[0]) // 1024
+    )
     actual, free = stats["actual"], stats["usable"]
     target = actual
     if free < max(512, actual // 4):
@@ -261,7 +350,9 @@ def balloon():
 def ports():
     table = output("docker", "--context", NAME, "ps", "--format", "{{.Ports}}")
     result = set()
-    for first, last in re.findall(r"(?:0\.0\.0\.0|127\.0\.0\.1|\[::\]):(\d+)(?:-(\d+))?->\d+(?:-\d+)?/tcp", table):
+    for first, last in re.findall(
+        r"(?:0\.0\.0\.0|127\.0\.0\.1|\[::\]):(\d+)(?:-(\d+))?->\d+(?:-\d+)?/tcp", table
+    ):
         result.update(range(int(first), int(last or first) + 1))
     return {p for p in result if 1024 <= p <= 65535 and p not in (9000, 22222)}
 
@@ -271,9 +362,22 @@ def monitor():
         return
     for path in (CONTROL, SOCKET):
         path.unlink(missing_ok=True)
-    master = sp.Popen([*SSH, "-M", "-S", str(CONTROL), "-N", "-o", "ExitOnForwardFailure=yes",
-                       "-L", f"{SOCKET}:/var/run/docker.sock",
-                       "-L", "127.0.0.1:9000:127.0.0.1:9000", GUEST])
+    master = sp.Popen(
+        [
+            *SSH,
+            "-M",
+            "-S",
+            str(CONTROL),
+            "-N",
+            "-o",
+            "ExitOnForwardFailure=yes",
+            "-L",
+            f"{SOCKET}:/var/run/docker.sock",
+            "-L",
+            "127.0.0.1:9000:127.0.0.1:9000",
+            GUEST,
+        ]
+    )
     active = set()
     try:
         ticks = 0
@@ -287,8 +391,18 @@ def monitor():
             wanted = ports()
             for port in sorted(active ^ wanted):
                 action = "cancel" if port in active else "forward"
-                change = sp.run([*SSH, "-S", str(CONTROL), "-O", action, "-L",
-                                 f"127.0.0.1:{port}:127.0.0.1:{port}", GUEST])
+                change = sp.run(
+                    [
+                        *SSH,
+                        "-S",
+                        str(CONTROL),
+                        "-O",
+                        action,
+                        "-L",
+                        f"127.0.0.1:{port}:127.0.0.1:{port}",
+                        GUEST,
+                    ]
+                )
                 if not change.returncode:
                     active.symmetric_difference_update({port})
         sys.exit("Se cerró el túnel SSH.")
@@ -299,8 +413,10 @@ def monitor():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["start", "stop", "restart", "status", "ssh",
-                                           "portainer", "monitor"])
+    parser.add_argument(
+        "action",
+        choices=["start", "stop", "restart", "status", "ssh", "portainer", "monitor"],
+    )
     action = parser.parse_args().action
     if os.geteuid() == 0:
         sys.exit("Ejecuta docker-vm como usuario normal.")
