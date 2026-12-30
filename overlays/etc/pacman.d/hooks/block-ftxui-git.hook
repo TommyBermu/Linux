@@ -1,0 +1,11 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = ftxui-git
+
+[Action]
+Description = Bloqueando ftxui-git: Caelestia requiere aur/ftxui estable
+When = PreTransaction
+Exec = /usr/bin/false
+AbortOnFail

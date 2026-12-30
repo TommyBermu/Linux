@@ -14,7 +14,7 @@ STEP="requisitos"
 CHECK_ONLY=no
 WARNINGS=()
 REQUIRED_OFFICIAL_PACKAGES=(aide apparmor git grub libnotify mkinitcpio hyprland sddm xorg-server xorg-xauth networkmanager iwd zram-generator ufw openssh)
-REQUIRED_AUR_PACKAGES=(quickshell-git caelestia-shell caelestia-cli caelestia-sddm-locklike-git)
+REQUIRED_AUR_PACKAGES=(quickshell-git ftxui caelestia-shell caelestia-cli caelestia-sddm-locklike-git)
 
 log() {
 	printf '[*] %s\n' "$*"
@@ -64,11 +64,12 @@ require_files() {
 	local file pkg
 	for file in "$OFFICIAL_LIST" "$AUR_LIST" "$REPO_DIR"/{clst,post-bootstrap}.sh \
 		"$OVERLAYS_DIR"/bin/{aide-init,aide-check-run,clamav-scan-run,apparmor-notify-run,security-notify,docker-vm,flash-iso} \
-		"$OVERLAYS_DIR"/etc/{aide.conf,resolv.conf,NetworkManager/conf.d/dns.conf,quickshell/Content.qml,quickshell/bongocat.gif,sddm/sddm.conf,sudoers.d/caelestia-sddm-sync,sysctl.d/99-hardening.conf,pacman.d/hooks/block-noctalia-qs.hook} \
+		"$OVERLAYS_DIR"/etc/{aide.conf,resolv.conf,NetworkManager/conf.d/dns.conf,quickshell/Content.qml,quickshell/bongocat.gif,sddm/sddm.conf,sudoers.d/caelestia-sddm-sync,sysctl.d/99-hardening.conf,pacman.d/hooks/block-noctalia-qs.hook,pacman.d/hooks/block-ftxui-git.hook} \
 		"$OVERLAYS_DIR"/etc/systemd/system/{aide-check,clamav-scan,lynis-audit,security-notify}.{service,timer} \
 		"$OVERLAYS_DIR"/etc/systemd/system/apparmor-notify.service \
+		"$OVERLAYS_DIR"/etc/apparmor.d/local/curl-known-hosts.bootstrap \
 		"$OVERLAYS_DIR"/boot/grub/themes/yorha/theme.txt \
-		"$OVERLAYS_DIR"/home/.config/{oh-my-bash/lambda.theme.sh,hypr/hyprland.lua,caelestia/shell.json,caelestia/cli.json,systemd/user/docker-vm-monitor.service}; do
+		"$OVERLAYS_DIR"/home/.config/{oh-my-bash/lambda.theme.sh,hypr/hyprland.lua,hypr/utils/functions.lua,hypr/utils/json.lua,hypr/utils/LICENSE.caelestia,caelestia/shell.json,caelestia/cli.json,systemd/user/docker-vm-monitor.service}; do
 		[[ -f "$file" && -s "$file" && ! -L "$file" ]] || die "Falta un archivo requerido o es inválido: $file"
 	done
 	for file in "$REPO_DIR"/{clst,post-bootstrap}.sh "$OVERLAYS_DIR"/bin/*; do
@@ -415,10 +416,37 @@ install_quickshell_first() {
 	verify_required_packages quickshell-git
 }
 
+# El proveedor ftxui-git de CachyOS se ha distribuido con bibliotecas estaticas
+# sin simbolos utilizables. Instalar el paquete estable de AUR primero evita que
+# paru lo seleccione como dependencia de caelestia-cli.
+install_ftxui_first() {
+	log "Instalando aur/ftxui antes que caelestia-cli (evita ftxui-git)"
+	local -a args=(-S --needed --sudoloop --aur ftxui)
+	if pacman -Qq ftxui-git >/dev/null 2>&1; then
+		[[ -t 0 ]] || die "ftxui-git instalado; ejecuta paru -S --aur --needed ftxui en una terminal"
+		log "Revisa y confirma el reemplazo de ftxui-git cuando paru lo solicite"
+	else
+		args+=(--noconfirm)
+	fi
+	if ! sudo -H -u "$TARGET_USER" paru "${args[@]}"; then
+		die "Fallo instalando aur/ftxui"
+	fi
+	[[ "$(pacman -Qq ftxui 2>/dev/null)" == ftxui ]] || die "No quedo instalado el paquete estable ftxui"
+	if pacman -Qq ftxui-git >/dev/null 2>&1; then
+		die "ftxui-git sigue instalado; revisa el proveedor de FTXUI"
+	fi
+}
+
 install_noctalia_guard() {
 	install -DT -o root -g root -m 0644 \
 		"$OVERLAYS_DIR/etc/pacman.d/hooks/block-noctalia-qs.hook" \
 		/etc/pacman.d/hooks/block-noctalia-qs.hook
+}
+
+install_ftxui_guard() {
+	install -DT -o root -g root -m 0644 \
+		"$OVERLAYS_DIR/etc/pacman.d/hooks/block-ftxui-git.hook" \
+		/etc/pacman.d/hooks/block-ftxui-git.hook
 }
 
 install_aur_packages() {
@@ -428,6 +456,7 @@ install_aur_packages() {
 	ensure_paru
 
 	install_quickshell_first
+	install_ftxui_first
 
 	mapfile -t aur_pkgs < <(read_pkg_list "$AUR_LIST")
 	if (( ${#aur_pkgs[@]} == 0 )); then
@@ -439,7 +468,7 @@ install_aur_packages() {
 	# todo el batch ante el primer error).
 	local pkg
 	for pkg in "${aur_pkgs[@]}"; do
-		[[ "$pkg" != quickshell-git ]] || continue
+		[[ "$pkg" != quickshell-git && "$pkg" != ftxui ]] || continue
 		if ! sudo -u "$TARGET_USER" AUR_PKG="$pkg" bash -lc '
 			set -euo pipefail
 			paru -S --noconfirm --needed --sudoloop "$AUR_PKG"
@@ -999,6 +1028,15 @@ setup_firejail() {
 
 setup_apparmor() {
 	log "Configurando AppArmor y el notificador"
+	# curl consulta known_hosts incluso para HTTPS; permitir solo este archivo
+	# mantiene protegidas las claves y conserva la verificacion de SCP/SFTP.
+	local curl_local=/etc/apparmor.d/local/curl
+	local curl_include='include <local/curl-known-hosts.bootstrap>'
+	[[ ! -L "$curl_local" ]] || die "El archivo $curl_local es un enlace simbólico"
+	install -D -m 0644 "$OVERLAYS_DIR/etc/apparmor.d/local/curl-known-hosts.bootstrap" /etc/apparmor.d/local/curl-known-hosts.bootstrap
+	if ! grep -Fxq -- "$curl_include" "$curl_local" 2>/dev/null; then
+		printf '\n%s\n' "$curl_include" >> "$curl_local"
+	fi
 	apparmor_parser -Q -K /etc/apparmor.d || die "Hay perfiles AppArmor invalidos"
 	install -m 0644 "$OVERLAYS_DIR/etc/systemd/system/apparmor-notify.service" /etc/systemd/system/
 	systemctl daemon-reload
@@ -1087,6 +1125,7 @@ main() {
 	run_step setup_nipe
 	run_step install_official_packages
 	run_step install_noctalia_guard
+	run_step install_ftxui_guard
 	run_step init_aide_before_aur
 	run_step install_aur_packages
 	run_step verify_desktop

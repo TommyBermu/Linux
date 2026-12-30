@@ -32,7 +32,10 @@ sincronización antes de habilitar su servicio o enlazar Documents y Pictures.
 4. Instala `nipe` desde BlackArch y coloca el `Status.pm` propio
    en `/usr/share/nipe/lib/Nipe/Utils/Status.pm`.
 5. Instala paquetes oficiales (`paquetes-oficiales.txt`).
-6. Instala paquetes AUR (`paquetes-aur.txt`) **uno por uno** (un fallo no aborta
+6. Instala `aur/quickshell-git` y `aur/ftxui` antes de Caelestia para evitar
+   los proveedores incompatibles de CachyOS. Hooks de pacman bloquean la
+   instalación de `noctalia-qs` y `ftxui-git`. Después instala los paquetes AUR
+   (`paquetes-aur.txt`) **uno por uno** (un fallo no aborta
    el resto).
 7. Copia overlays de home, binarios, quickshell (via `clst.sh`) y SDDM.
 8. Clona nvim/tmux e instala TPM + plugins.

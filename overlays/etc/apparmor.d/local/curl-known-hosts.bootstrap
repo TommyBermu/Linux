@@ -1,0 +1,2 @@
+# Permite verificar servidores SCP/SFTP sin dar acceso a las claves privadas.
+priority=1 owner file r @{HOME}/.ssh/known_hosts,

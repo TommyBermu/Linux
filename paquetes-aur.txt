@@ -2,6 +2,7 @@ appeditor-git
 caelestia-cli
 caelestia-sddm-locklike-git
 caelestia-shell
+ftxui
 gitkraken
 grub-customizer
 kiro-cli
