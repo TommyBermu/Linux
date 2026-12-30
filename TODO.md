@@ -9,3 +9,4 @@
 ## Caelestia
 
 - [ ] Actualizar el sincronizador de SDDM: su ruta de ejecución normal usa `scheme get --variant` y `scheme set` con varias opciones a la vez, incompatibles con Caelestia CLI 2.0. Comprobar también la generación del tema antes de modificar el archivo instalado por el paquete.
+- [ ] Eliminar todas las referencias a swappy
