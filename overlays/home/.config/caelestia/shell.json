@@ -63,7 +63,7 @@
             "activeTrail": false,
             "maxWindowIcons": 4,
             "occupiedBg": false,
-            "perMonitorWorkspaces": true,
+            "perMonitor": true,
             "showWindows": true,
             "showWindowsOnSpecialWorkspaces": true,
             "shown": 4
@@ -101,8 +101,6 @@
         "clockFormat": "TwentyFourHour",
         "defaultPlayer": "Brave",
         "sensorUnits": "Celsius",
-        "useFahrenheit": false,
-        "useTwelveHourClock": false,
         "weatherUnits": "Celsius"
     },
     "session": {

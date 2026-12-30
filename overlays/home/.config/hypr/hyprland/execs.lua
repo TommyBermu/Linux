@@ -29,7 +29,7 @@ hl.on("hyprland.start", function()
     -- hl.exec_cmd("aa-notify -p -s 1 -w 60 -f /var/log/audit/audit.log")
 
     -- Start shell
-    hl.exec_cmd("caelestia shell -d")
+    hl.exec_cmd("caelestia shell start -d")
 end)
 
 -- Resizer listener

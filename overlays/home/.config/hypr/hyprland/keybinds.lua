@@ -13,7 +13,7 @@ hl.bind(vars.kbLock, hl.dsp.global("caelestia:lock"))
 
 -- Restore lock
 hl.bind(vars.kbRestoreLock, function()
-    hl.dispatch(hl.dsp.exec_cmd("caelestia shell -d"))
+    hl.dispatch(hl.dsp.exec_cmd("caelestia shell start -d"))
     hl.dispatch(hl.dsp.global("caelestia:lock"))
 end)
 
@@ -35,7 +35,7 @@ hl.bind("XF86AudioStop", hl.dsp.global("caelestia:mediaStop"), { locked = true }
 hl.bind("CTRL + SUPER + SHIFT + R", hl.dsp.exec_cmd("qs -c caelestia kill"), { release = true })
 hl.bind(
     "CTRL + SUPER + ALT + R",
-    hl.dsp.exec_cmd("qs -c caelestia kill; sleep .1; caelestia shell -d"),
+    hl.dsp.exec_cmd("qs -c caelestia kill; sleep .1; caelestia shell start -d"),
     { release = true }
 )
 
@@ -147,12 +147,12 @@ hl.bind(vars.kbGitEditor, hl.dsp.exec_cmd(vars.gitEditor))
 hl.bind("CTRL + ALT + V", hl.dsp.exec_cmd(vars.audioSettings))
 
 -- Utilities
-hl.bind("Print", hl.dsp.exec_cmd("caelestia screenshot"), { locked = true })
-hl.bind("SUPER + SHIFT + S", hl.dsp.global("caelestia:screenshotFreeze"))
+hl.bind("Print", hl.dsp.exec_cmd("caelestia screenshot screen -c"), { locked = true })
+hl.bind("SUPER + SHIFT + S", hl.dsp.exec_cmd("caelestia screenshot region -e"))
 hl.bind("SUPER + SHIFT + ALT + S", hl.dsp.global("caelestia:screenshot"))
-hl.bind("SUPER + ALT + R", hl.dsp.exec_cmd("caelestia record -s"))
-hl.bind("CTRL + ALT + R", hl.dsp.exec_cmd("caelestia record"))
-hl.bind("SUPER + SHIFT + ALT + R", hl.dsp.exec_cmd("caelestia record -r"))
+hl.bind("SUPER + ALT + R", hl.dsp.exec_cmd("caelestia record toggle -s"))
+hl.bind("CTRL + ALT + R", hl.dsp.exec_cmd("caelestia record toggle"))
+hl.bind("SUPER + SHIFT + ALT + R", hl.dsp.exec_cmd("caelestia record toggle region"))
 hl.bind("SUPER + SHIFT + C", hl.dsp.exec_cmd("hyprpicker -a"))
 
 -- Volume
@@ -179,9 +179,9 @@ hl.bind(
 hl.bind("SUPER + SHIFT + O", hl.dsp.exec_cmd(vars.sleepGestureCmd), { locked = true })
 
 -- Clipboard and emoji picker
-hl.bind("SUPER + V", hl.dsp.exec_cmd("pkill fuzzel || caelestia clipboard"))
-hl.bind("SUPER + ALT + V", hl.dsp.exec_cmd("pkill fuzzel || caelestia clipboard -d"))
-hl.bind("SUPER + Period", hl.dsp.exec_cmd("pkill fuzzel || caelestia emoji -p"))
+hl.bind("SUPER + V", hl.dsp.exec_cmd("pkill fuzzel || caelestia clipboard pick"))
+hl.bind("SUPER + ALT + V", hl.dsp.exec_cmd("pkill fuzzel || caelestia clipboard delete"))
+hl.bind("SUPER + Period", hl.dsp.exec_cmd("pkill fuzzel || caelestia emoji pick"))
 hl.bind(
     "CTRL + SHIFT + ALT + V",
     hl.dsp.exec_cmd('sleep 0.5s && ydotool type -d 1 "$(cliphist list | head -1 | cliphist decode)"'),
